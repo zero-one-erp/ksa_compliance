@@ -21,6 +21,8 @@ to a section with the version name.
 * A discount reason ZATCA does not list (free text, a stale or foreign name) is reported as "Discount" (95) and logged
   to the zatca log, on the document and on a line: an allowance is never sent without a reason and its code (BR-33,
   BR-CO-21; BR-42, BR-CO-23).
+* ZerOne: the company's cash customer (zerone_business' `Company.zerone_cash_customer`) always gets a simplified
+  (B2C) invoice, whatever the invoice mode (ZR-868).
 
 ## ZerOne 0.61.14 — 2026-12-04
 
