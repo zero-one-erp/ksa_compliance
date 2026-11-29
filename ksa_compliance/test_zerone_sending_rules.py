@@ -35,6 +35,13 @@ class TestSendingModes(unittest.TestCase):
         for mode in ('Batches', 'At a set time', 'Every 24 hours', None):
             self.assertFalse(rules.send_on_submit(mode, is_standard=False), mode)
 
+    def test_a_pause_holds_a_simplified_invoice_on_submit_even_when_live(self):
+        # D-20261124-218: «Pause holds them too»; a standard invoice is still cleared when issued
+        for mode in rules.SENDING_MODES:
+            self.assertFalse(rules.send_on_submit(mode, is_standard=False, paused=True), mode)
+            self.assertTrue(rules.send_on_submit(mode, is_standard=True, paused=True), mode)
+        self.assertTrue(rules.send_on_submit('Live', is_standard=False, paused=False))
+
     def test_the_hourly_job_keeps_sending_what_it_sent_before(self):
         for mode in ('Live', 'Batches', None):
             for status in rules.PENDING_STATUSES:
@@ -194,6 +201,43 @@ class TestSendOutcome(unittest.TestCase):
     def test_still_pending_is_retrying(self):
         for status in (*rules.PENDING_STATUSES, '', None):
             self.assertEqual(rules.send_outcome(status), 'retrying', status)
+
+
+class TestPauseReachesEverySendOnSubmit(unittest.TestCase):
+    """D-20261124-218: every place that sends on submit hands the company's pause to send_on_submit, so a paused
+    company sends nothing simplified on submit (sales invoice, prepayment, fix rejection)."""
+
+    HERE = os.path.dirname(os.path.abspath(__file__))
+    CALLERS = (
+        ('standard_doctypes', 'sales_invoice.py'),
+        ('standard_doctypes', 'payment_entry', 'payment_entry.py'),
+        ('ksa_compliance', 'doctype', 'sales_invoice_additional_fields', 'sales_invoice_additional_fields.py'),
+    )
+
+    def _calls(self, *parts):
+        with open(os.path.join(self.HERE, *parts), encoding='utf-8') as f:
+            tree = ast.parse(f.read())
+        return [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'send_on_submit'
+        ]
+
+    def test_each_caller_passes_the_pause(self):
+        for parts in self.CALLERS:
+            calls = self._calls(*parts)
+            self.assertEqual(len(calls), 1, parts[-1])
+            keywords = {k.arg for k in calls[0].keywords}
+            self.assertIn('paused', keywords, parts[-1])
+
+    def test_the_pause_field_is_read_only(self):
+        # L1: only set_sending_paused (ZATCA manager check, audit comment) changes it, never the form or set_value
+        path = os.path.join(
+            self.HERE, 'ksa_compliance', 'doctype', 'zatca_business_settings', 'zatca_business_settings.json'
+        )
+        with open(path, encoding='utf-8') as f:
+            fields = {d['fieldname']: d for d in json.load(f)['fields']}
+        self.assertEqual(fields['sending_paused'].get('read_only'), 1)
 
 
 class TestTransactionFromXml(unittest.TestCase):

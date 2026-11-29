@@ -472,4 +472,4 @@ Unknown ZATCA status: {0},حالة غير معروفة لدى الهيئة: {0}
 Unknown attempts filter: {0},قيمة غير معروفة لتصفية المحاولات: {0}
 ZATCA asked to wait; the rest stays pending and is sent by the next run,طلبت الهيئة الانتظار؛ يبقى الباقي بانتظار الإرسال ويُرسل في التشغيل التالي
 Pause Automatic Sending,إيقاف الإرسال التلقائي مؤقتًا
-"While paused, the hourly and scheduled sending skip this company. Standard invoices are still cleared when issued, and Send Now still sends.",أثناء الإيقاف المؤقت يتخطى الإرسال كل ساعة والإرسال المجدول هذه الشركة. تُعتمد الفواتير القياسية عند إصدارها كما هي، ويظل «إرسال الآن» يرسل.
+"While paused, simplified invoices are not sent automatically: the hourly and scheduled sending skip this company, and under Live they are held when issued. Standard invoices are still cleared when issued, and Send Now still sends.",أثناء الإيقاف المؤقت لا تُرسل الفواتير المبسطة تلقائيًا: يتخطى الإرسال كل ساعة والإرسال المجدول هذه الشركة، وفي الوضع المباشر تُحتجز عند إصدارها. تُعتمد الفواتير القياسية عند إصدارها كما هي، ويظل «إرسال الآن» يرسل.

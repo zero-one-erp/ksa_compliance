@@ -7,6 +7,7 @@ from erpnext.accounts.doctype.pos_invoice.pos_invoice import POSInvoice
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.selling.doctype.customer.customer import Customer
 from frappe import _
+from frappe.utils import cint
 
 from ksa_compliance import logger
 from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields.sales_invoice_additional_fields import (
@@ -82,7 +83,8 @@ def create_sales_invoice_additional_fields_doctype(self: SalesInvoice | POSInvoi
     si_additional_fields_doc.insert()
     # A standard (B2B) invoice is cleared at once whatever the mode; a simplified one follows the mode
     is_standard = is_standard_transaction(si_additional_fields_doc.invoice_type_transaction)
-    if send_on_submit(sending_mode, is_standard):
+    # A paused company holds its simplified invoices, the EGS's mode notwithstanding (D-20261124-218)
+    if send_on_submit(sending_mode, is_standard, paused=bool(cint(settings.sending_paused))):
         # We're running in the context of invoice submission (on_submit hook). We only want to run our ZATCA logic if
         # the invoice submits successfully after on_submit is run successfully from all apps.
         frappe.utils.background_jobs.enqueue(
