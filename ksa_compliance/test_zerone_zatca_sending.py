@@ -1084,6 +1084,71 @@ class TestSendingPaused(_SendingTestCase):
         self.assertEqual(frappe.db.get_value(SIAF, ours[0], 'integration_status'), 'Accepted')  # this one finished
 
 
+class TestPauseHoldsSendOnSubmit(_SendingTestCase):
+    """D-20261124-218, «Pause holds them too»: while a Live company is paused, a simplified invoice, a simplified
+    prepayment and a fix-rejection regeneration are not sent on submit; standard ones are still cleared. Sending by
+    hand still works (D-20261124-210)."""
+
+    def _settings(self, paused):
+        return frappe._dict(enable_zatca_integration=1, sync_with_zatca='Live', sending_paused=paused)
+
+    def _new_siaf(self, transaction, name='_ZS-SIAF-HOLD'):
+        siaf = mock.MagicMock(invoice_type_transaction=transaction)
+        siaf.name = name
+        return siaf
+
+    def _invoice_submit(self, paused, transaction):
+        invoice = frappe._dict(doctype='Sales Invoice', name='_ZS-HOLD', company=COMPANY, is_consolidated=0)
+        with (
+            mock.patch.object(si_hooks, '_should_enable_zatca_for_invoice', return_value=True),
+            mock.patch.object(si_hooks.ZATCABusinessSettings, 'for_invoice', return_value=self._settings(paused)),
+            mock.patch.object(
+                si_hooks.SalesInvoiceAdditionalFields, 'create_for_invoice', return_value=self._new_siaf(transaction)
+            ),
+            mock.patch.object(si_hooks.ZATCAPrecomputedInvoice, 'for_invoice', return_value=None),
+            mock.patch.object(si_hooks.frappe.utils.background_jobs, 'enqueue') as enqueue,
+        ):
+            si_hooks.create_sales_invoice_additional_fields_doctype(invoice, 'on_submit')
+        return enqueue.called
+
+    def _prepayment_submit(self, paused, transaction):
+        entry = frappe._dict(doctype='Payment Entry', name='_ZS-PE-HOLD', company=COMPANY, custom_prepayment_invoice=1)
+        with (
+            mock.patch.object(pe_hooks.ZATCABusinessSettings, 'for_invoice', return_value=self._settings(paused)),
+            mock.patch.object(
+                pe_hooks.SalesInvoiceAdditionalFields, 'create_for_invoice', return_value=self._new_siaf(transaction)
+            ),
+            mock.patch.object(pe_hooks.frappe.utils.background_jobs, 'enqueue') as enqueue,
+        ):
+            pe_hooks.create_prepayment_invoice_additional_fields_doctype(entry, 'on_submit')
+        return enqueue.called
+
+    def _fix_rejection(self, paused, transaction):
+        old = mock.MagicMock(precomputed_invoice=None, is_latest=1, sales_invoice='_ZS-HOLD')
+        old.invoice_doctype = 'Sales Invoice'
+        with (
+            mock.patch.object(siaf_module.frappe, 'has_permission', return_value=True),
+            mock.patch.object(siaf_module.frappe, 'get_doc', return_value=old),
+            mock.patch.object(siaf_module.ZATCABusinessSettings, 'for_invoice', return_value=self._settings(paused)),
+            mock.patch.object(
+                siaf_module.SalesInvoiceAdditionalFields, 'create_for_invoice', return_value=self._new_siaf(transaction)
+            ),
+            mock.patch.object(siaf_module, 'get_link_to_form', return_value=''),
+            mock.patch.object(siaf_module.frappe.utils.background_jobs, 'enqueue') as enqueue,
+        ):
+            siaf_module.fix_rejection('_ZS-SIAF-OLD')
+        return enqueue.called
+
+    def test_a_paused_live_company_holds_simplified_sends_on_submit(self):
+        for submit in (self._invoice_submit, self._prepayment_submit, self._fix_rejection):
+            self.assertTrue(submit(0, '0200000'), submit.__name__)  # not paused: Live sends at once
+            self.assertFalse(submit(1, '0200000'), submit.__name__)  # paused: held
+
+    def test_standard_invoices_are_still_cleared_while_paused(self):
+        for submit in (self._invoice_submit, self._prepayment_submit, self._fix_rejection):
+            self.assertTrue(submit(1, '0100000'), submit.__name__)
+
+
 class TestSendAllDue(_SendingTestCase):
     def setUp(self):
         super().setUp()

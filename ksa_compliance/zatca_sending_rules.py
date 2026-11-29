@@ -82,9 +82,11 @@ def send_outcome(integration_status: Optional[str]) -> SendOutcome:
     return 'failed'
 
 
-def send_on_submit(mode: Optional[str], is_standard: bool) -> bool:
-    """Whether a newly created additional fields document is sent at once."""
-    return is_standard or normalize_mode(mode) == MODE_LIVE
+def send_on_submit(mode: Optional[str], is_standard: bool, paused: bool = False) -> bool:
+    """Whether a newly created additional fields document is sent at once: a standard one always (it is cleared when
+    issued), a simplified one only under Live and only while the company's automatic sending is not paused
+    (D-20261124-218)."""
+    return is_standard or (not paused and normalize_mode(mode) == MODE_LIVE)
 
 
 def hourly_job_sends(

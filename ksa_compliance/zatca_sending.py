@@ -369,8 +369,10 @@ def _due_invoices(company: str, invoice_doctype: str, limit: int) -> list[str]:
 @frappe.whitelist(methods=['POST'])
 def set_sending_paused(company: str, paused: int | str | bool) -> dict:
     """«إيقاف مؤقت»: pauses or resumes a company's automatic sending. While paused the hourly and scheduled jobs skip
-    the company; standard invoices are still cleared when issued, and send now and send all due still send. A send
-    already under way is not stopped: the jobs check the pause before each invoice, never during a send.
+    the company and, under Live, simplified invoices, simplified prepayments and fix-rejection regenerations are held
+    on submit instead of sent (D-20261124-218); standard invoices are still cleared when issued, and send now and send
+    all due still send (D-20261124-210). A send already under way is not stopped: the jobs check the pause before
+    each invoice, never during a send. The field is read-only, so this is the one way to change it.
 
     Only a ZATCA manager of a company the caller may read may set it. Returns {'company', 'sending_paused'}."""
     settings = _check_sending_manager(company)
