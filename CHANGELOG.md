@@ -28,6 +28,16 @@ to a section with the version name.
   and an unreadable one the same way, and its answer is translated; `get_sending_status` takes `near_deadline` and
   `sort` ('newest' / 'oldest'); the precomputed invoice type backfill covers sent and failed rows too; Arabic for
   every new message and field.
+* Status list controls: `get_sending_status` takes `integration_status` (one status or a list, Resend among them),
+  `attempted` (0/1, from the integration log), `min_amount` / `max_amount`, `search` (invoice number or customer;
+  parameterised, LIKE wildcards escaped) and `order_by` (a whitelist: `posting_desc`, `posting_asc`, `deadline`,
+  `amount_desc`, `amount_asc`), and names the `paused_companies`.
+* `Pause Automatic Sending` (`sending_paused`) on ZATCA Business Settings, set with `set_sending_paused` by a ZATCA
+  manager (System Manager with write on that company's settings): the hourly and scheduled jobs skip a paused
+  company; a send under way finishes, and clearing on submission and «send now» go on.
+* «Send all due now» (`send_all_due`): one background run of a company's due invoices past the 100 limit (up to
+  1000, oldest first), under a per-company lock and the bulk job id, through send now's per-invoice checks and locked
+  path; it stops when ZATCA answers Resend three times in a row (429 / 5xx).
 
 ## ZerOne 0.61.13 — 2026-10-29
 
