@@ -8,6 +8,10 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+* ZerOne's required checks for zerone/main (ZR-2114): `.github/workflows/zerone.yml` with `pure` (the repo-root
+  `tests/`, no bench) and `site-tests` (the package's Frappe site tests, run by ZerOne's local CI on a throwaway
+  bench of the fleet image).
+
 ## ZerOne 0.61.13 — 2026-10-29
 
 * Correct Phase 1 timestamps in the site timezone and allow address-free simplified prepayments.
