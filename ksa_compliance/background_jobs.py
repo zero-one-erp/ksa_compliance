@@ -38,7 +38,8 @@ def sync_e_invoices(
 
     Without `companies` this is the hourly run: it sends standard invoices, and simplified ones whose company sends
     live or in (legacy) batches; under a scheduled mode it only retries simplified ones already attempted. With
-    `companies` it is those companies' scheduled run and sends everything they have pending."""
+    `companies` it is those companies' scheduled run and sends everything they have pending. Neither sends for a
+    company whose automatic sending is paused (ZATCA Business Settings, sending_paused)."""
     prefix = '[Dry run] ' if dry_run else ''
     run = f'scheduled run for {companies}' if companies is not None else 'hourly run'
     logger.info(f'{prefix}Syncing with ZATCA in batches of {batch_size} ({run})')

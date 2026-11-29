@@ -182,3 +182,15 @@ def hours_left(issued_at: datetime.datetime, now: datetime.datetime) -> float:
     """Hours left before the 24 hour reporting limit; negative once it has passed."""
     deadline = issued_at + datetime.timedelta(hours=REPORTING_LIMIT_HOURS)
     return round((deadline - now).total_seconds() / 3600, 1)
+
+
+# A run that sends many invoices at once («send all due now») stops after this many retrying answers in a row:
+# ZATCA answers 429 (too many requests) and 5xx with Resend, so it is asking to wait. What is left stays pending for
+# the next run or the hourly job.
+RUN_STOP_AFTER_RETRYING = 3
+
+
+def run_should_stop(outcomes: list[SendOutcome]) -> bool:
+    """Whether a run that has had these send outcomes, in order, should stop and leave the rest for later."""
+    tail = outcomes[-RUN_STOP_AFTER_RETRYING:]
+    return len(tail) == RUN_STOP_AFTER_RETRYING and all(o == 'retrying' for o in tail)

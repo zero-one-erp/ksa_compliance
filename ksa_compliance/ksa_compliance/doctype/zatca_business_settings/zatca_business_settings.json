@@ -18,6 +18,7 @@
   "sync_with_zatca",
   "sync_time",
   "last_scheduled_sync",
+  "sending_paused",
   "type_of_business_transactions",
   "currency",
   "column_break_kjzc",
@@ -536,11 +537,19 @@
    "label": "Last Scheduled Sending",
    "no_copy": 1,
    "read_only": 1
+  },
+  {
+   "default": "0",
+   "description": "While paused, the hourly and scheduled sending skip this company. Standard invoices are still cleared when issued, and Send Now still sends.",
+   "fieldname": "sending_paused",
+   "fieldtype": "Check",
+   "label": "Pause Automatic Sending",
+   "no_copy": 1
   }
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-27 12:00:00.000000",
+ "modified": "2026-11-29 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "KSA Compliance",
  "name": "ZATCA Business Settings",

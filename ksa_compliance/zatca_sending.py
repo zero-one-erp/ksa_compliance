@@ -18,13 +18,21 @@ from result import is_ok
 
 from ksa_compliance import logger
 from ksa_compliance import zatca_sending_rules as rules
+from ksa_compliance import zatca_status_query as status_query
 
 SIAF = 'Sales Invoice Additional Fields'
+SETTINGS = 'ZATCA Business Settings'
 # Payment Entry: prepayment invoices (custom_prepayment_invoice) only
 INVOICE_DOCTYPES = ('Sales Invoice', 'POS Invoice', 'Payment Entry')
 BULK_LIMIT = 100
 BULK_STATUS_SECONDS = 24 * 3600
 BULK_JOB_TIMEOUT = 3480
+# «Send all due now» sends at most this many in one run, one at a time (about a second each, well inside the job's
+# timeout); what is left stays pending for the next run or the hourly job
+ALL_DUE_LIMIT = 1000
+# Who may pause a company's automatic sending or send all its due invoices: the role that manages the ZATCA settings,
+# with write on that company's settings
+SENDING_MANAGER_ROLES = ('System Manager',)
 MAX_PAGE_LENGTH = 500
 SEND_LOCK_SECONDS = 300  # well above the API timeout (30 s) and the signing-free submit path
 ALERT_ROLES = ('Accounts Manager', 'System Manager')
@@ -44,10 +52,24 @@ def _send_lock(siaf_name: str) -> Iterator[bool]:
 
     The lock is shared by every sender (submission, the hourly and scheduled jobs, «send now»), so two workers never
     send the same invoice at once."""
+    with _lock(f'ksa_compliance:zatca_send:{siaf_name}', SEND_LOCK_SECONDS) as acquired:
+        yield acquired
+
+
+@contextlib.contextmanager
+def _company_run_lock(company: str) -> Iterator[bool]:
+    """Held by a company's «send all due now» run for its whole length, so two runs of a company never overlap."""
+    with _lock(f'ksa_compliance:zatca_company_run:{company}', BULK_JOB_TIMEOUT + 120) as acquired:
+        yield acquired
+
+
+@contextlib.contextmanager
+def _lock(name: str, seconds: int) -> Iterator[bool]:
+    """A Redis lock that only its holder releases; yields whether it was taken."""
     cache = frappe.cache
-    key = cache.make_key(f'ksa_compliance:zatca_send:{siaf_name}')
+    key = cache.make_key(name)
     token = uuid.uuid4().hex
-    acquired = bool(cache.set(key, token, nx=True, ex=SEND_LOCK_SECONDS))
+    acquired = bool(cache.set(key, token, nx=True, ex=seconds))
     try:
         yield acquired
     finally:
@@ -213,24 +235,168 @@ def send_now_bulk_job(bulk_id: str, company: str, invoices: list[str], invoice_d
     state = {'status': 'running', 'invoices': invoices, 'results': []}
     _bulk_put(bulk_id, company, state)
     for name in invoices:
-        try:
-            state['results'].append(_send_now(name, invoice_doctype))
-        except ZatcaSendInProgress as e:
-            # Another sender has it in hand: in flight, not failed
-            state['results'].append(
-                {'invoice': name, 'invoice_doctype': invoice_doctype, 'outcome': 'retrying', 'message': str(e)}
-            )
-        except (frappe.PermissionError, frappe.ValidationError) as e:
-            state['results'].append(_bulk_error(name, invoice_doctype, str(e) or type(e).__name__))
-        except Exception:
-            logger.error(f'Error sending {name} to ZATCA', exc_info=True)
-            state['results'].append(_bulk_error(name, invoice_doctype, _('Sending failed; it will be tried again')))
-        finally:
-            # Each refusal queues a message for the desk; the result carries them instead.
-            frappe.clear_messages()
+        state['results'].append(_send_for_run(name, invoice_doctype))
         _bulk_put(bulk_id, company, state)
     state['status'] = 'done'
     _bulk_put(bulk_id, company, state)
+
+
+def _send_for_run(name: str, invoice_doctype: str) -> dict:
+    """One invoice of a bulk or all-due run, through send now's checks and locked path; never raises."""
+    try:
+        return _send_now(name, invoice_doctype)
+    except ZatcaSendInProgress as e:
+        # Another sender has it in hand: in flight, not failed
+        return {'invoice': name, 'invoice_doctype': invoice_doctype, 'outcome': 'retrying', 'message': str(e)}
+    except (frappe.PermissionError, frappe.ValidationError) as e:
+        return _bulk_error(name, invoice_doctype, str(e) or type(e).__name__)
+    except Exception:
+        logger.error(f'Error sending {name} to ZATCA', exc_info=True)
+        return _bulk_error(name, invoice_doctype, _('Sending failed; it will be tried again'))
+    finally:
+        # Each refusal queues a message for the desk; the result carries them instead.
+        frappe.clear_messages()
+
+
+@frappe.whitelist(methods=['POST'])
+def send_all_due(company: str, invoice_doctype: str = 'Sales Invoice') -> dict:
+    """«إرسال كل ما لم يُرسل الآن»: queues a run that sends every invoice of the company still waiting to be sent,
+    past send_now_bulk's limit (up to ALL_DUE_LIMIT, oldest first), and returns at once.
+
+    Only a ZATCA manager of a company the caller may read can start it (see _check_sending_manager). The run is the
+    company's one bulk job (the same job id as send_now_bulk, so a second run or a bulk send of the company is refused
+    while one is queued or running) and holds the company's run lock. It sends one invoice at a time through send
+    now's path: the caller's read and submit right checked per invoice, the per-invoice send lock, and a stop when
+    ZATCA asks to wait (rules.run_should_stop). It sends while automatic sending is paused: it is a send by hand.
+
+    Returns {'bulk_id', 'jobs': [{'company', 'job_id', 'invoices'}], 'refused': [], 'left'}: `left` counts the due
+    invoices past ALL_DUE_LIMIT, sent by a later run. Poll get_bulk_send_status(bulk_id) for the results."""
+    from frappe.utils.background_jobs import enqueue
+
+    if invoice_doctype not in INVOICE_DOCTYPES:
+        frappe.throw(_('Unsupported invoice type: {0}').format(invoice_doctype))
+    _check_sending_manager(company, invoice_doctype)
+    frappe.has_permission(invoice_doctype, 'submit', throw=True)
+
+    names = _due_invoices(company, invoice_doctype, ALL_DUE_LIMIT + 1)
+    left = max(len(names) - ALL_DUE_LIMIT, 0)
+    names = names[:ALL_DUE_LIMIT]
+
+    bulk_id = uuid.uuid4().hex
+    job_id = _bulk_job_id(company)
+    _bulk_put(bulk_id, company, {'status': 'queued', 'invoices': names, 'results': []})
+    job = enqueue(
+        'ksa_compliance.zatca_sending.send_all_due_job',
+        queue='long',
+        timeout=BULK_JOB_TIMEOUT,
+        job_id=job_id,
+        deduplicate=True,
+        bulk_id=bulk_id,
+        company=company,
+        invoices=names,
+        invoice_doctype=invoice_doctype,
+    )
+    if job is None:
+        frappe.cache.delete_value(_bulk_key(bulk_id, company))
+        frappe.throw(_('A bulk send for {0} is already running; try again when it ends').format(company))
+
+    frappe.cache.set_value(
+        _bulk_key(bulk_id),
+        {'user': frappe.session.user, 'invoice_doctype': invoice_doctype, 'companies': [company], 'refused': []},
+        expires_in_sec=BULK_STATUS_SECONDS,
+    )
+    return {
+        'bulk_id': bulk_id,
+        'jobs': [{'company': company, 'job_id': job_id, 'invoices': names}],
+        'refused': [],
+        'left': left,
+    }
+
+
+def send_all_due_job(bulk_id: str, company: str, invoices: list[str], invoice_doctype: str) -> None:
+    """Background job of send_all_due: under the company's run lock, one invoice at a time, stopping when ZATCA asks
+    to wait; what it does not send stays pending."""
+    state = {'status': 'running', 'invoices': invoices, 'results': []}
+    with _company_run_lock(company) as acquired:
+        if not acquired:
+            message = _('A bulk send for {0} is already running; try again when it ends').format(company)
+            state.update(status='done', results=[_bulk_error(n, invoice_doctype, message) for n in invoices])
+            _bulk_put(bulk_id, company, state)
+            return
+
+        _bulk_put(bulk_id, company, state)
+        outcomes = []
+        for name in invoices:
+            row = _send_for_run(name, invoice_doctype)
+            state['results'].append(row)
+            outcomes.append('failed' if 'error' in row else row.get('outcome'))
+            if rules.run_should_stop(outcomes):
+                message = _('ZATCA asked to wait; the rest stays pending and is sent by the next run')
+                state['results'] += [
+                    {'invoice': n, 'invoice_doctype': invoice_doctype, 'outcome': 'retrying', 'message': message}
+                    for n in invoices[len(state['results']) :]
+                ]
+                logger.info(f'Send all due for {company} stopped: ZATCA asked to wait')
+                break
+            _bulk_put(bulk_id, company, state)
+        state['status'] = 'done'
+        _bulk_put(bulk_id, company, state)
+
+
+def _due_invoices(company: str, invoice_doctype: str, limit: int) -> list[str]:
+    """The company's invoices whose latest additional fields wait to be sent, oldest first, under the caller's
+    permissions on the invoice doctype."""
+    from frappe.desk.reportview import get_match_cond
+
+    inv = f'`tab{invoice_doctype}`'
+    col = _columns(invoice_doctype)
+    where = ''.join(f' and {w}' for w in col['where'])
+    return frappe.db.sql_list(
+        f"""select {inv}.name from {inv} join `tab{SIAF}` siaf on siaf.sales_invoice = {inv}.name
+                and siaf.invoice_doctype = %(doctype)s and siaf.is_latest = 1
+            where {inv}.docstatus = 1 and {inv}.company = %(company)s
+                and siaf.docstatus = 0 and siaf.integration_status in %(pending)s{where}{get_match_cond(invoice_doctype)}
+            order by {col['issued_at']} asc, {inv}.name asc
+            limit %(limit)s""",
+        {'doctype': invoice_doctype, 'company': company, 'pending': rules.PENDING_STATUSES, 'limit': limit},
+    )
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Pausing a company's automatic sending
+
+
+@frappe.whitelist(methods=['POST'])
+def set_sending_paused(company: str, paused: int | str | bool) -> dict:
+    """«إيقاف مؤقت»: pauses or resumes a company's automatic sending. While paused the hourly and scheduled jobs skip
+    the company; standard invoices are still cleared when issued, and send now and send all due still send. A send
+    already under way is not stopped: the jobs check the pause before each invoice, never during a send.
+
+    Only a ZATCA manager of a company the caller may read may set it. Returns {'company', 'sending_paused'}."""
+    settings = _check_sending_manager(company)
+    paused = 1 if cint(paused) else 0
+    frappe.db.set_value(SETTINGS, settings, 'sending_paused', paused)
+    frappe.get_doc(SETTINGS, settings).add_comment(
+        'Info', _('Automatic ZATCA sending paused') if paused else _('Automatic ZATCA sending resumed')
+    )
+    return {'company': company, 'sending_paused': paused}
+
+
+def _check_sending_manager(company: str, invoice_doctype: str = 'Sales Invoice') -> str:
+    """The name of the company's active ZATCA settings, if the caller is a ZATCA manager of it: the company is one they
+    may read, they have a SENDING_MANAGER_ROLES role and write on those settings. Throws PermissionError otherwise,
+    the same for a company that does not exist or has no active settings."""
+    refused = frappe.PermissionError(_('Not permitted for company {0}').format(company))
+    if not isinstance(company, str) or company not in _readable_zatca_companies(invoice_doctype):
+        raise refused
+    settings = frappe.db.get_value(SETTINGS, {'company': company, 'status': 'Active', 'enable_zatca_integration': 1})
+    if not settings:
+        raise refused
+    if not set(SENDING_MANAGER_ROLES) & set(frappe.get_roles()):
+        raise refused
+    if not frappe.has_permission(SETTINGS, 'write', doc=settings):
+        raise refused
+    return settings
 
 
 @frappe.whitelist()
@@ -351,14 +517,25 @@ def get_sending_status(
     page_length: int | str = 50,
     near_deadline: int | str | bool = 0,
     sort: str = 'newest',
+    integration_status: str | list | None = None,
+    attempted: int | str | None = None,
+    min_amount: float | str | None = None,
+    max_amount: float | str | None = None,
+    search: str | None = None,
+    order_by: str | None = None,
 ) -> dict:
     """Read-only, paginated list of submitted invoices with their ZATCA status, for the sending report.
 
     status_group: 'sent' | 'not_sent' | 'failed' | None (all). invoice_type: 'Standard' | 'Simplified' | None.
     near_deadline: truthy to list only pending simplified invoices at or past the alert threshold (the rows whose
-    `near_deadline` is true); the counts and total follow it. sort: 'newest' (the default) or 'oldest' first, by
-    posting date and time.
+    `near_deadline` is true); the counts and total follow it.
+    integration_status: one stored status ('Resend', ...), a list or a JSON list of them. attempted: 1 for invoices
+    ZATCA was asked about at least once, 0 for those never sent. min_amount / max_amount: the invoice total's bounds.
+    search: part of the invoice number or of the customer's id or name. The counts and total follow these too.
+    order_by: one of zatca_status_query.ORDER_BY ('posting_desc', the default, 'posting_asc', 'deadline',
+    'amount_desc', 'amount_asc'); without it, sort: 'newest' (the default) or 'oldest' first.
     Only companies with active ZATCA settings that the user may read are listed, under the invoice's own permissions.
+    `paused_companies` names the listed companies whose automatic sending is paused.
     """
     if invoice_doctype not in INVOICE_DOCTYPES:
         frappe.throw(_('Unsupported invoice type: {0}').format(invoice_doctype))
@@ -366,8 +543,21 @@ def get_sending_status(
         frappe.throw(_('Unknown status group: {0}').format(status_group))
     if invoice_type and invoice_type not in ('Standard', 'Simplified'):
         frappe.throw(_('Unknown invoice type: {0}').format(invoice_type))
-    if sort not in ('newest', 'oldest'):
-        frappe.throw(_('Unknown sort order: {0}').format(sort))
+    order_key = _control(status_query.resolve_order_by, (order_by, sort), _('Unknown sort order: {0}'))
+    statuses = _control(status_query.parse_statuses, (integration_status,), _('Unknown ZATCA status: {0}'))
+    attempted = _control(status_query.parse_attempted, (attempted,), _('Unknown attempts filter: {0}'))
+    min_amount = _control(status_query.parse_amount, (min_amount,), _('Not an amount: {0}'))
+    max_amount = _control(status_query.parse_amount, (max_amount,), _('Not an amount: {0}'))
+    search = _control(
+        status_query.search_pattern,
+        (search,),
+        _('Search for at most {0} characters').format(status_query.MAX_SEARCH_LENGTH),
+    )
+    control_conds, control_values = _control(
+        status_query.filter_sql,
+        (_columns(invoice_doctype), statuses, attempted, min_amount, max_amount, search),
+        _('The amount from is above the amount to'),
+    )
     frappe.has_permission(invoice_doctype, 'read', throw=True)
 
     start = max(cint(start), 0)
@@ -385,6 +575,7 @@ def get_sending_status(
         'near_deadline': 0,
         'start': start,
         'page_length': page_length,
+        'paused_companies': [],
     }
     if not companies:
         return empty
@@ -409,6 +600,9 @@ def get_sending_status(
     if cint(near_deadline):
         base.append(_near_deadline_condition(col))
         values.update(cutoff=rules.alert_cutoff(now), pending=rules.PENDING_STATUSES)
+    # The new filters: fixed SQL whose values are parameters, under the same company and match conditions below
+    base += control_conds
+    values.update(control_values)
 
     from frappe.desk.reportview import get_match_cond
 
@@ -431,7 +625,6 @@ def get_sending_status(
 
     page_where = where + (f' and {group_sql[status_group]}' if status_group else '')
     total = counts[status_group] if status_group else sum(counts.values())
-    direction = 'asc' if sort == 'oldest' else 'desc'
     rows = frappe.db.sql(
         f"""select {inv}.name as invoice, {inv}.company, {col['customer']} as customer,
                 {col['customer_name']} as customer_name, {inv}.posting_date, {col['posting_time']} as posting_time,
@@ -439,7 +632,7 @@ def get_sending_status(
                 siaf.name as siaf, siaf.docstatus as siaf_docstatus, siaf.integration_status,
                 siaf.invoice_type_transaction, siaf.last_attempt
             {joins} where {page_where}
-            order by {inv}.posting_date {direction}, {col['posting_time']} {direction}, {inv}.name {direction}
+            order by {status_query.order_by_sql(order_key, col)}
             limit %(page_length)s offset %(start)s""",
         values,
         as_dict=True,
@@ -453,7 +646,25 @@ def get_sending_status(
         'near_deadline': _count_near_deadline(invoice_doctype, companies, customer, match, now),
         'start': start,
         'page_length': page_length,
+        'paused_companies': sorted(
+            frappe.get_all(
+                SETTINGS,
+                filters={'company': ['in', companies], 'status': 'Active', 'sending_paused': 1},
+                pluck='company',
+            )
+        ),
     }
+
+
+def _control(parse, args: tuple, message: str):
+    """parse(*args), with a refused value thrown as a ValidationError in the caller's language. The value is shown
+    escaped: the desk renders the message as HTML."""
+    from frappe.utils import escape_html
+
+    try:
+        return parse(*args)
+    except status_query.InvalidControl as e:
+        frappe.throw(message.format(escape_html(str(e.args[0] if e.args else ''))[:200]))
 
 
 def _columns(invoice_doctype: str) -> dict:
@@ -461,6 +672,8 @@ def _columns(invoice_doctype: str) -> dict:
     inv = f'`tab{invoice_doctype}`'
     if invoice_doctype == 'Payment Entry':
         return {
+            'name': f'{inv}.name',
+            'posting_date': f'{inv}.posting_date',
             'customer': f'{inv}.party',
             'customer_name': f'{inv}.party_name',
             'posting_time': 'null',
@@ -470,6 +683,8 @@ def _columns(invoice_doctype: str) -> dict:
             'where': [f'ifnull({inv}.custom_prepayment_invoice, 0) = 1', f"{inv}.party_type = 'Customer'"],
         }
     return {
+        'name': f'{inv}.name',
+        'posting_date': f'{inv}.posting_date',
         'customer': f'{inv}.customer',
         'customer_name': f'{inv}.customer_name',
         'posting_time': f'{inv}.posting_time',
@@ -612,6 +827,14 @@ class ModeResolver:
     def company(self, row) -> Optional[str]:
         return self._invoice(row).get('company')
 
+    def paused(self, row) -> bool:
+        """Whether the row's company has paused its automatic sending. Read afresh for each row, not cached: a pause
+        set during a run holds from the next invoice on (the one being sent finishes)."""
+        company = self.company(row)
+        return bool(
+            company and cint(frappe.db.get_value(SETTINGS, {'company': company, 'status': 'Active'}, 'sending_paused'))
+        )
+
     def near_reporting_limit(self, row) -> bool:
         inv = self._invoice(row)
         return rules.is_near_reporting_limit(_issued_at(inv.get('posting_date'), inv.get('posting_time')), self.now)
@@ -640,9 +863,11 @@ class ModeResolver:
 def should_send_in_run(row, resolver: ModeResolver, companies: Optional[list[str]]) -> bool:
     """Whether a job run sends this pending row: the hourly run (`companies` None) applies the hourly rule; a
     scheduled run sends everything its companies have pending, device-computed invoices aside (those follow their
-    EGS)."""
+    EGS). Neither sends for a company whose automatic sending is paused."""
     if companies is not None:
-        return not row.get('precomputed_invoice') and resolver.company(row) in companies
+        return not row.get('precomputed_invoice') and resolver.company(row) in companies and not resolver.paused(row)
+    if resolver.paused(row):
+        return False
     is_standard = rules.is_standard_transaction(row.get('invoice_type_transaction'))
     mode = resolver.mode(row)
     if rules.hourly_job_sends(mode, is_standard, row.get('integration_status')):
@@ -656,11 +881,17 @@ def should_send_in_run(row, resolver: ModeResolver, companies: Optional[list[str
 
 def dispatch_scheduled_sending() -> None:
     """Every few minutes: starts the run of each company whose set time or 24 hours have come. Cheap when nothing is
-    due; one deduplicated long job per due company, never a job per invoice."""
+    due; one deduplicated long job per due company, never a job per invoice. A paused company is skipped; its missed
+    run is made up once when it resumes."""
     now = now_datetime()
     settings_list = frappe.get_all(
         'ZATCA Business Settings',
-        filters={'enable_zatca_integration': 1, 'status': 'Active', 'sync_with_zatca': ['in', rules.SCHEDULED_MODES]},
+        filters={
+            'enable_zatca_integration': 1,
+            'status': 'Active',
+            'sync_with_zatca': ['in', rules.SCHEDULED_MODES],
+            'sending_paused': 0,
+        },
         fields=['name', 'company', 'sync_with_zatca', 'sync_time', 'last_scheduled_sync'],
     )
     for s in settings_list:

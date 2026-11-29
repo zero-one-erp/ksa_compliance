@@ -208,7 +208,7 @@ class TestArabic(unittest.TestCase):
 
     HERE = os.path.dirname(os.path.abspath(__file__))
     NEW_FIELDS = {
-        'zatca_business_settings': ('sync_with_zatca', 'sync_time', 'last_scheduled_sync'),
+        'zatca_business_settings': ('sync_with_zatca', 'sync_time', 'last_scheduled_sync', 'sending_paused'),
         'sales_invoice_additional_fields': ('deadline_alert_sent',),
     }
 
@@ -217,7 +217,11 @@ class TestArabic(unittest.TestCase):
             return {row[0]: row[1] for row in csv.reader(f) if len(row) >= 2}
 
     def _messages(self):
-        with open(os.path.join(self.HERE, 'zatca_sending.py'), encoding='utf-8') as f:
+        for module in ('zatca_sending.py', 'zatca_status_query.py'):
+            yield from self._messages_of(module)
+
+    def _messages_of(self, module):
+        with open(os.path.join(self.HERE, module), encoding='utf-8') as f:
             tree = ast.parse(f.read())
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == '_' and node.args:
