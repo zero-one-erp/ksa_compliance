@@ -1100,7 +1100,17 @@ class TestStatusControls(_SendingTestCase):
             with mock.patch.object(zatca_sending.frappe.db, 'sql', side_effect=real_sql) as sql:
                 with self.assertRaises(frappe.ValidationError, msg=bad):
                     zatca_sending.get_sending_status(order_by=bad)
-            sql.assert_not_called()  # refused before any query
+            # Refused before the status query runs. Frappe may still read its own tables (the refusal's translation
+            # loads DocType and Translation rows), so only queries on the invoices or the bad value itself count.
+            ours = [
+                c.args[0]
+                for c in sql.call_args_list
+                if 'Sales Invoice' in c.args[0]
+                or 'Payment Entry' in c.args[0]
+                or 'POS Invoice' in c.args[0]
+                or bad in c.args[0]
+            ]
+            self.assertEqual(ours, [], bad)
 
     def test_new_filters_keep_the_permission_filtering(self):
         # The doctype's match conditions (user permissions, owner rules) still apply under every new filter
