@@ -2,15 +2,15 @@
 final statuses, no double send), the status list's filters and the 24 hour alert. ZATCA itself is never called:
 `submit_to_zatca` is mocked, and so is the commit the send path makes, so every test rolls back.
 
-Outside the doctype folders on purpose: a FrappeTestCase there makes the runner preload ERPNext's test masters,
-which assume a USD site and fail on a SAR one."""
+Outside the doctype folders and on ZeroneSiteTestCase on purpose: a FrappeTestCase or IntegrationTestCase makes
+the runner preload ERPNext's test masters, which assume a USD site and fail on a SAR one. The base takes a savepoint
+per test and rolls back to it once the commit/rollback mocks below are stopped."""
 
 import contextlib
 import datetime
 from unittest import mock
 
 import frappe
-from frappe.tests import IntegrationTestCase
 from frappe.utils import now_datetime
 from result import Ok
 
@@ -24,6 +24,7 @@ from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields impor
 from ksa_compliance.invoice import InvoiceMode
 from ksa_compliance.standard_doctypes import sales_invoice as si_hooks
 from ksa_compliance.standard_doctypes.payment_entry import payment_entry as pe_hooks
+from ksa_compliance.zerone_test_support import ZeroneSiteTestCase
 
 SIAF = 'Sales Invoice Additional Fields'
 COMPANY = '_ZS Company'
@@ -98,13 +99,13 @@ def _company_permission(user, company, applicable_for):
     frappe.cache.hdel('user_permissions', user)
 
 
-class _SendingTestCase(IntegrationTestCase):
+class _SendingTestCase(ZeroneSiteTestCase):
     mock_companies = True
 
     def setUp(self):
         super().setUp()
-        frappe.db.savepoint('zerone_sending')
-        # The send path commits its outcome; in tests that would defeat the rollback
+        # The send path commits its outcome; in tests that would defeat the rollback. These patches are stopped
+        # before the base's rollback cleanup runs (cleanups run last-in, first-out), so the real rollback happens.
         for target in ('commit', 'rollback'):
             patcher = mock.patch.object(frappe.db, target)
             patcher.start()
@@ -115,7 +116,6 @@ class _SendingTestCase(IntegrationTestCase):
             self.addCleanup(companies.stop)
 
     def tearDown(self):
-        frappe.db.sql('rollback to savepoint zerone_sending')
         frappe.local.message_log = []
         super().tearDown()
 
