@@ -11,8 +11,24 @@ from ksa_compliance.zatca_sending_rules import PENDING_STATUSES
 from ksa_compliance.zatca_sending import ModeResolver, send_pending, should_send_in_run
 
 
-@frappe.whitelist()
+# The roles that may start a sending run by hand: the same rule as D-20261124-209 for the sending controls
+QUEUE_MANAGER_ROLES = ('System Manager',)
+
+
+def _check_queue_manager() -> None:
+    """Throws PermissionError unless the caller is a ZATCA manager: a QUEUE_MANAGER_ROLES role and write on ZATCA
+    Business Settings (D-20261124-209)."""
+    if not set(QUEUE_MANAGER_ROLES) & set(frappe.get_roles()) or not frappe.has_permission(
+        'ZATCA Business Settings', 'write'
+    ):
+        raise frappe.PermissionError(frappe._('Not permitted'))
+
+
+@frappe.whitelist(methods=['POST'])
 def add_batch_to_background_queue(check_date=datetime.date.today()):
+    """The «E-Invoicing Sync» page's button: queues the hourly sending run now. POST only, for a ZATCA manager (I1 of
+    the PR 7 security review); the run itself sends only what is pending."""
+    _check_queue_manager()
     try:
         logger.info('Start Enqueue E-Invoices')
         frappe.enqueue(
