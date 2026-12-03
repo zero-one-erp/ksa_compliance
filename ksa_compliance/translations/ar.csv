@@ -463,3 +463,4 @@ Set once the alert before the 24 hour reporting limit was sent,يُضبط عند
 "ZATCA answered ({0}), but saving its answer failed; it will not be sent again",ردّت زاتكا ({0})، لكن تعذّر حفظ ردّها؛ لن تُرسل مرة أخرى
 ZATCA already has this invoice (Duplicate); there is nothing more to send,لدى زاتكا هذه الفاتورة من قبل (تكرار)؛ لا حاجة لإرسالها مرة أخرى
 "Only a submitted, rejected Sales Invoice Additional Fields can be fixed; this one is $status",لا يُصحَّح إلا مستند حقول فاتورة إضافية مُعتمد ومرفوض؛ وحالة هذا المستند: $status
+ZATCA refused the certificate or secret (HTTP {0}). Renew the certificate or fix the secret in the ZATCA settings; the invoice stays pending and will be sent again.,رفضت زاتكا الشهادة أو السر (HTTP {0}). جدّد الشهادة أو صحّح السر في إعدادات زاتكا؛ تبقى الفاتورة معلّقة وسيُعاد إرسالها.
