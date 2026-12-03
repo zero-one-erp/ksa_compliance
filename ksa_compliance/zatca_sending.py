@@ -102,7 +102,10 @@ def send_pending(siaf_name: str) -> dict:
             return _send_result(siaf_name, status, _('Sending failed; it will be tried again'), None)
 
         status = frappe.db.get_value(SIAF, siaf_name, 'integration_status')
-        if is_ok(result):
+        if is_ok(result) and rules.send_outcome(status) == 'retrying':
+            # No usable answer (ZATCA unreachable, busy or timing out): nothing was sent yet, so never say «sent»
+            message = _('Sending failed; it will be tried again')
+        elif is_ok(result):
             # ZATCA answered: say so in the user's language (the submit path's own text is English, for the log)
             message = _('Invoice sent to ZATCA. Integration status: {0}').format(_(status or ''))
         return _send_result(siaf_name, status, message, None)

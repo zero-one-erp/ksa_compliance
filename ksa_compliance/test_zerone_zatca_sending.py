@@ -389,6 +389,16 @@ class TestSendNow(_SendingTestCase):
             )
             self.assertEqual(frappe.db.get_value(SIAF, '_ZS-SIAF-1', 'integration_status'), status)
 
+    def test_a_send_zatca_did_not_answer_is_not_called_sent(self):
+        # Sandbox run 4 Dec: with ZATCA unreachable the submit path stores Resend and returns Ok, and the answer said
+        # «Invoice sent to ZATCA. Integration status: Resend». Nothing reached ZATCA: say it will be tried again.
+        with mock.patch.object(
+            SalesInvoiceAdditionalFields, 'submit_to_zatca', autospec=True, side_effect=self._reply('Resend', 0)
+        ):
+            result = zatca_sending.send_now('_ZS-INV-1')
+        self.assertEqual((result['sent'], result['outcome']), (False, 'retrying'))
+        self.assertEqual(result['message'], 'Sending failed; it will be tried again')
+
     def test_an_exception_leaves_it_pending_and_says_so(self):
         with mock.patch.object(
             SalesInvoiceAdditionalFields, 'submit_to_zatca', side_effect=RuntimeError('token=abc123 connection reset')
