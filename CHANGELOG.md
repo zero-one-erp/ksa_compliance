@@ -13,6 +13,9 @@ to a section with the version name.
   reported as "Discount" (95), as an invoice line's is (BR-33).
 * The discount reasons are matched by their own names whatever the language: the list was built with `_()` when the
   module was first imported, so under Arabic no stored reason matched and allowances lost their reason and code.
+* A discount reason ZATCA does not list (free text, a stale or foreign name) is reported as "Discount" (95) and logged
+  to the zatca log, on the document and on a line: an allowance is never sent without a reason and its code (BR-33,
+  BR-CO-21; BR-42, BR-CO-23).
 
 ## ZerOne 0.61.13 — 2026-10-29
 

@@ -11,6 +11,7 @@ is 0), BR-DEC-01 (two decimals). Whether ZATCA accepts the whole XML is proven o
 """
 from decimal import ROUND_HALF_UP, Decimal
 import importlib
+import logging
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -61,6 +62,7 @@ def load(lang='en'):
                        ('ksa_compliance.standard_doctypes', PACKAGE / 'standard_doctypes')):
         package = ModuleType(name)
         package.__path__ = [str(path)]
+        package.logger = logging.getLogger('zatca-test')
         modules[name] = package
     patcher = mock.patch.dict(sys.modules, modules)
     patcher.start()
@@ -130,6 +132,38 @@ class TestDocumentAllowance(Base):
                 with self.subTest(doctype=doctype, reason=doc.custom_zatca_discount_reason):
                     self.assertEqual([row[2:] for row in self.allowances(doc, self.mixed())],
                                      [('Discount', 95), ('Discount', 95)])
+
+    def test_an_unknown_reason_is_reported_as_discount_and_logged(self):
+        # BR-33, BR-CO-21: never an allowance without a reason. Free text, a stale or foreign name: "Discount" (95).
+        for doctype in ('POS Invoice', 'Sales Invoice'):
+            for reason in ('x', 'Not a reason', 'خصم لا يعرفه'):
+                with self.subTest(doctype=doctype, reason=reason):
+                    doc = self.doc(doctype, custom_zatca_discount_reason=reason, name='ACC-PSINV-0007')
+                    with self.assertLogs('zatca-test', 'WARNING') as logged:
+                        rows = self.allowances(doc, self.mixed())
+                    self.assertEqual(rows, [('S', 5.33, 'Discount', 95), ('Z', 5.0, 'Discount', 95)])
+                    self.assertEqual(len(logged.output), 1)
+                    self.assertIn(repr(reason), logged.output[0])
+                    self.assertIn(f'{doctype} ACC-PSINV-0007', logged.output[0])
+
+    def test_a_listed_reason_is_not_logged(self):
+        with self.assertNoLogs('zatca-test', 'WARNING'):
+            self.allowances(self.doc(custom_zatca_discount_reason='Special rebate'), self.mixed())
+            self.allowances(self.doc(), self.mixed())
+
+    def test_a_line_s_allowance_takes_the_same_reason(self):
+        # BR-42, BR-CO-23: an invoice line's allowance, as the e-invoice model asks for it.
+        def lookup(*args):
+            found = self.invoice.get_zatca_discount_reason_for_allowance(*args)
+            return found.name, found.code
+
+        self.assertEqual(lookup('Special rebate', 'SINV-1 row 1'), ('Special rebate', 100))
+        self.assertEqual(lookup(None), ('Discount', 95))
+        with self.assertLogs('zatca-test', 'WARNING'):
+            self.assertEqual(lookup('x', 'SINV-1 row 1'), ('Discount', 95))
+        source = (PACKAGE / 'output_models' / 'e_invoice_output_model.py').read_text()
+        self.assertIn('get_zatca_discount_reason_for_allowance(', source)
+        self.assertNotIn('get_zatca_discount_reason_by_name(', source)
 
     def test_no_bill_discount_and_a_payment_entry_carry_no_reason(self):
         self.assertEqual([row[2:] for row in self.allowances(self.doc(discount_amount=0), self.mixed())],

@@ -4,6 +4,8 @@ from typing import Literal, List
 import frappe
 from frappe import _
 
+from ksa_compliance import logger
+
 
 class InvoiceMode(Enum):
     Auto = 'Let the system decide (both)'
@@ -64,3 +66,21 @@ def get_zatca_discount_reason_by_name(name: str) -> InvoiceDiscountReason:
         # A name stored in the current language by a version that listed translated names.
         found = next((v for v in ZATCA_DISCOUNT_REASONS if _(v.name) == name), None)
     return found or InvoiceDiscountReason(None, None)
+
+
+# The reason ZATCA's list gives an allowance nobody named (UNCL 5189 code 95).
+DEFAULT_DISCOUNT_REASON = 'Discount'
+
+
+def get_zatca_discount_reason_for_allowance(name: str | None, reference: str = '') -> InvoiceDiscountReason:
+    """The reason an allowance is reported with: ``name`` when ZATCA lists it; otherwise "Discount" (95), and the
+    unknown value is logged. An allowance never goes without a reason and its code (BR-33, BR-CO-21; on a line
+    BR-42, BR-CO-23)."""
+    if not name:
+        return get_zatca_discount_reason_by_name(DEFAULT_DISCOUNT_REASON)
+    found = get_zatca_discount_reason_by_name(name)
+    if found.code is None:
+        where = reference or 'an invoice'
+        logger.warning(f'Unknown ZATCA discount reason {name!r} on {where}: reported as {DEFAULT_DISCOUNT_REASON}')
+        found = get_zatca_discount_reason_by_name(DEFAULT_DISCOUNT_REASON)
+    return found

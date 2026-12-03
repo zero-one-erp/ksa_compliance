@@ -9,7 +9,7 @@ from .models import TaxCategory, TaxCategoryByItems, TaxTotal, TaxSubtotal, Allo
 
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
-from ksa_compliance.invoice import get_zatca_discount_reason_by_name
+from ksa_compliance.invoice import get_zatca_discount_reason_for_allowance
 
 from ksa_compliance.translation import ft
 from ksa_compliance.throw import fthrow
@@ -178,9 +178,9 @@ def create_allowance_charge(doc: SalesInvoice | PaymentEntry, tax_total: frappe.
     discount_reason, discount_reason_code = None, None
     if doc.doctype in DISCOUNT_REASON_DOCTYPES and doc.discount_amount:
         # A document-level allowance always has a reason and its code (BR-33, BR-CO-21): the invoice's, or "Discount"
-        # (95) when it has none, as an invoice line's allowance does.
-        zatca_discount_reason = get_zatca_discount_reason_by_name(
-            name=doc.get('custom_zatca_discount_reason') or 'Discount'
+        # (95) when it has none or one ZATCA does not list, as an invoice line's allowance does.
+        zatca_discount_reason = get_zatca_discount_reason_for_allowance(
+            doc.get('custom_zatca_discount_reason'), f'{doc.doctype} {doc.get("name") or ""}'.strip()
         )
         discount_reason = zatca_discount_reason.name
         discount_reason_code = zatca_discount_reason.code
