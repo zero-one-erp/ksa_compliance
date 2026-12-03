@@ -168,11 +168,20 @@ def _get_amounts(tax_category: TaxCategoryByItems) -> frappe._dict:
     return amounts
 
 
+# The invoice types whose document-level discount is reported with its reason (custom_zatca_discount_reason). A POS
+# Invoice is reported itself (its shift's consolidated Sales Invoice is not), so it carries its own reason.
+DISCOUNT_REASON_DOCTYPES = ('Sales Invoice', 'POS Invoice')
+
+
 def create_allowance_charge(doc: SalesInvoice | PaymentEntry, tax_total: frappe._dict) -> list:
     allowance_charges = []
     discount_reason, discount_reason_code = None, None
-    if doc.doctype == 'Sales Invoice' and doc.discount_amount:
-        zatca_discount_reason = get_zatca_discount_reason_by_name(name=doc.custom_zatca_discount_reason)
+    if doc.doctype in DISCOUNT_REASON_DOCTYPES and doc.discount_amount:
+        # A document-level allowance always has a reason and its code (BR-33, BR-CO-21): the invoice's, or "Discount"
+        # (95) when it has none, as an invoice line's allowance does.
+        zatca_discount_reason = get_zatca_discount_reason_by_name(
+            name=doc.get('custom_zatca_discount_reason') or 'Discount'
+        )
         discount_reason = zatca_discount_reason.name
         discount_reason_code = zatca_discount_reason.code
 

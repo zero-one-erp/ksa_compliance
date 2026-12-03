@@ -8,6 +8,12 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+* A POS Invoice's document-level discount is reported with its reason and code, as a Sales Invoice's is (a POS Invoice
+  is reported itself; its shift's consolidated invoice is not). A document-level discount with no reason set is
+  reported as "Discount" (95), as an invoice line's is (BR-33).
+* The discount reasons are matched by their own names whatever the language: the list was built with `_()` when the
+  module was first imported, so under Arabic no stored reason matched and allowances lost their reason and code.
+
 ## ZerOne 0.61.13 — 2026-10-29
 
 * Correct Phase 1 timestamps in the site timezone and allow address-free simplified prepayments.
