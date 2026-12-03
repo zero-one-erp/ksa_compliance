@@ -41,6 +41,32 @@ FAILED_STATUSES = ('Rejected', 'Clearance switched off')
 SendOutcome = Literal['sent', 'failed', 'retrying']
 SEND_OUTCOMES = ('sent', 'failed', 'retrying')
 
+# ZATCA's HTTP answer to a report or clearance and the integration status it leaves. 400 is ZATCA refusing the
+# invoice itself: final. 401 and 403 are ZATCA refusing the sender's credentials (an expired or revoked certificate,
+# a wrong secret) before it reads the invoice, so the invoice stays pending and is sent again once they are fixed
+# (ZR-468, D-20261123-5). 413, 429 and 5xx are passing troubles: pending too.
+AUTH_FAILURE_CODES = (401, 403)
+_STATUS_BY_HTTP_CODE = {
+    200: 'Accepted',
+    202: 'Accepted with warnings',
+    208: 'Duplicate',
+    303: 'Clearance switched off',
+    400: 'Rejected',
+    401: 'Resend',
+    403: 'Resend',
+    409: 'Duplicate',
+    413: 'Resend',
+    429: 'Resend',
+    500: 'Resend',
+    503: 'Resend',
+    504: 'Resend',
+}
+
+# Error Log titles of a send that stays pending: a refused certificate or secret has its own, so it is not lost
+# among passing network troubles and an admin can tell what to fix
+RESEND_LOG_TITLE = 'ZATCA Resend Error'
+AUTH_FAILURE_LOG_TITLE = 'ZATCA Certificate or Secret Refused'
+
 StatusGroup = Literal['sent', 'not_sent', 'failed']
 STATUS_GROUPS = ('sent', 'not_sent', 'failed')
 
@@ -187,3 +213,30 @@ def hours_left(issued_at: datetime.datetime, now: datetime.datetime) -> float:
     """Hours left before the 24 hour reporting limit; negative once it has passed."""
     deadline = issued_at + datetime.timedelta(hours=REPORTING_LIMIT_HOURS)
     return round((deadline - now).total_seconds() / 3600, 1)
+
+
+def integration_status_for(http_code: Optional[int]) -> str:
+    """The integration status a ZATCA answer with this HTTP code leaves. No code (no answer) or an unknown non-2xx
+    code is Resend: the invoice stays pending."""
+    if http_code and http_code in _STATUS_BY_HTTP_CODE:
+        return _STATUS_BY_HTTP_CODE[http_code]
+    if http_code and 200 <= http_code < 300:
+        return 'Accepted'
+    return 'Resend'
+
+
+def is_auth_failure(http_code: Optional[int]) -> bool:
+    """Whether ZATCA refused the sender's certificate or secret rather than the invoice."""
+    return http_code in AUTH_FAILURE_CODES
+
+
+def resend_log(http_code: Optional[int], invoice: str, siaf: str) -> tuple[str, str]:
+    """The Error Log title and message of a send that left the invoice pending (Resend)."""
+    if is_auth_failure(http_code):
+        return AUTH_FAILURE_LOG_TITLE, (
+            f'ZATCA refused the certificate or secret (HTTP {http_code}) when sending invoice {invoice} through '
+            f'{siaf}. ZATCA did not read the invoice. Renew the certificate (CSID) or fix the secret in '
+            "ZATCA Business Settings (or in the device's ZATCA EGS); the invoice stays pending and is sent again "
+            'by the next run or by «Send now».'
+        )
+    return RESEND_LOG_TITLE, f"Sending invoice {invoice} through {siaf} failed with 'Resend' status."
