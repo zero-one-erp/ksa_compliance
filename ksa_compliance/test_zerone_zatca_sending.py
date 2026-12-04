@@ -371,7 +371,7 @@ class TestSendNow(_SendingTestCase):
             ('Accepted', 1, True, 'sent', 'sent'),
             ('Accepted with warnings', 1, True, 'sent', 'sent'),
             ('Rejected', 1, False, 'failed', 'failed'),
-            ('Duplicate', 1, False, 'failed', 'failed'),
+            ('Duplicate', 1, True, 'sent', 'sent'),
             ('Resend', 0, False, 'retrying', 'not_sent'),
         )
         for status, docstatus, sent, outcome, group in cases:
@@ -389,6 +389,17 @@ class TestSendNow(_SendingTestCase):
                 status,
             )
             self.assertEqual(frappe.db.get_value(SIAF, '_ZS-SIAF-1', 'integration_status'), status)
+
+    def test_a_duplicate_says_zatca_already_has_it(self):
+        with mock.patch.object(
+            SalesInvoiceAdditionalFields, 'submit_to_zatca', autospec=True, side_effect=self._reply('Duplicate', 1)
+        ):
+            result = zatca_sending.send_now('_ZS-INV-1')
+        self.assertEqual((result['sent'], result['outcome'], result['status_group']), (True, 'sent', 'sent'))
+        self.assertEqual(result['integration_status'], 'Duplicate')  # still visible as Duplicate
+        self.assertEqual(result['message'], 'ZATCA already has this invoice (Duplicate); there is nothing more to send')
+        counts = zatca_sending.get_sending_status()['counts']
+        self.assertEqual((counts['sent'], counts['failed']), (1, 0))
 
     def test_a_send_zatca_did_not_answer_is_not_called_sent(self):
         # Sandbox run 4 Dec: with ZATCA unreachable the submit path stores Resend and returns Ok, and the answer said

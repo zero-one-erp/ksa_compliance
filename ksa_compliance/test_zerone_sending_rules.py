@@ -132,8 +132,10 @@ class TestStatusGroups(unittest.TestCase):
         for status in ('Ready For Batch', 'Resend', 'Corrected', '', None):
             self.assertEqual(rules.status_group(status), 'not_sent', status)
         self.assertEqual(rules.status_group(None, has_additional_fields=False), 'not_sent')
-        for status in ('Rejected', 'Duplicate', 'Clearance switched off'):
+        for status in ('Rejected', 'Clearance switched off'):
             self.assertEqual(rules.status_group(status), 'failed', status)
+        # 208/409: ZATCA already holds the invoice
+        self.assertEqual(rules.status_group('Duplicate'), 'sent')
 
     def test_statuses_for_group_cover_every_status(self):
         every = set(rules.PENDING_STATUSES + rules.SENT_STATUSES + rules.FAILED_STATUSES)
@@ -180,8 +182,14 @@ class TestSendOutcome(unittest.TestCase):
             self.assertEqual(rules.send_outcome(status), 'sent', status)
 
     def test_final_refusals_are_failed(self):
-        for status in ('Rejected', 'Duplicate', 'Clearance switched off'):
+        for status in ('Rejected', 'Clearance switched off'):
             self.assertEqual(rules.send_outcome(status), 'failed', status)
+
+    def test_a_duplicate_is_already_at_zatca(self):
+        # A retry after a lost answer gets 208/409: the invoice is at ZATCA, not refused
+        self.assertEqual(rules.send_outcome('Duplicate'), 'sent')
+        self.assertIn('Duplicate', rules.statuses_for_group('sent'))
+        self.assertNotIn('Duplicate', rules.statuses_for_group('failed'))
 
     def test_still_pending_is_retrying(self):
         for status in (*rules.PENDING_STATUSES, '', None):

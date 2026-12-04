@@ -27,9 +27,14 @@ SCHEDULED_MODES = (MODE_AT_SET_TIME, MODE_EVERY_24_HOURS)
 
 # Draft additional fields in these statuses are waiting to be sent
 PENDING_STATUSES = ('Ready For Batch', 'Resend', 'Corrected')
-SENT_STATUSES = ('Accepted', 'Accepted with warnings')
+ACCEPTED_STATUSES = ('Accepted', 'Accepted with warnings')
+# ZATCA answered 208 (Already Reported) or 409 (Conflict): it already holds an invoice with this hash. That happens
+# when an earlier send reached ZATCA but its answer was lost (a read timeout gives Resend, then the retry gets this).
+# The invoice is at ZATCA, so it counts as sent; its own status and integration log still say Duplicate.
+ALREADY_AT_ZATCA_STATUSES = ('Duplicate',)
+SENT_STATUSES = ACCEPTED_STATUSES + ALREADY_AT_ZATCA_STATUSES
 # Anything else a submitted additional fields document can carry is final: sending it again is refused
-FAILED_STATUSES = ('Rejected', 'Duplicate', 'Clearance switched off')
+FAILED_STATUSES = ('Rejected', 'Clearance switched off')
 
 # What a send came to, from the status it left stored: ZATCA took it, ZATCA refused it for good, or it is still
 # pending and a later run tries again (Resend after a network or 5xx error, missing settings, an exception)

@@ -63,7 +63,8 @@ def send_pending(siaf_name: str) -> dict:
     Returns {'siaf', 'sent', 'outcome', 'integration_status', 'message', 'skipped'}. `skipped` is None when a send was
     made, else 'in_progress' (another worker holds the lock) or 'not_pending' (it is already final or gone).
     `outcome` ('sent' | 'failed' | 'retrying', see rules.send_outcome) and `sent` follow the status the send stored,
-    never the call's Ok: submit_to_zatca answers Ok for Rejected, Duplicate and Resend too.
+    never the call's Ok: submit_to_zatca answers Ok for Rejected, Duplicate and Resend too (Duplicate counts as sent:
+    ZATCA already holds the invoice, see rules.ALREADY_AT_ZATCA_STATUSES).
     The outcome is committed before the lock is released, so the next holder sees it."""
     from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields.sales_invoice_additional_fields import (
         SalesInvoiceAdditionalFields,
@@ -114,6 +115,9 @@ def send_pending(siaf_name: str) -> dict:
         if is_ok(result) and rules.send_outcome(status) == 'retrying':
             # No usable answer (ZATCA unreachable, busy or timing out): nothing was sent yet, so never say «sent»
             message = _('Sending failed; it will be tried again')
+        elif is_ok(result) and status in rules.ALREADY_AT_ZATCA_STATUSES:
+            # 208/409: an earlier send reached ZATCA; the integration log keeps this answer as Duplicate
+            message = _('ZATCA already has this invoice (Duplicate); there is nothing more to send')
         elif is_ok(result):
             # ZATCA answered: say so in the user's language (the submit path's own text is English, for the log)
             message = _('Invoice sent to ZATCA. Integration status: {0}').format(_(status or ''))
@@ -149,7 +153,7 @@ def send_now(invoice: str, invoice_doctype: str = 'Sales Invoice') -> dict:
     PermissionError if the caller may not submit it; and ValidationError if it has nothing pending (its status is
     final) or if a send is already running. Returns the invoice's row: {'invoice', 'invoice_doctype', 'siaf', 'sent', 'outcome',
     'integration_status', 'status_group', 'message'}: `sent` is true only when ZATCA accepted it; `outcome` is 'sent',
-    'failed' (refused for good: Rejected, Duplicate, ...) or 'retrying' (still pending; a later run tries again)."""
+    'failed' (refused for good: Rejected, Clearance switched off) or 'retrying' (still pending; a later run tries again)."""
     return _send_now(invoice, invoice_doctype)
 
 
