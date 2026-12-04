@@ -80,6 +80,7 @@ class ZATCABusinessSettings(Document):
         status: DF.Literal['Active', 'Revoked']
         street: DF.Data | None
         last_scheduled_sync: DF.Datetime | None
+        sending_paused: DF.Check
         sync_time: DF.Time | None
         sync_with_zatca: DF.Literal['Live', 'Batches', 'At a set time', 'Every 24 hours']
         tax_rate: DF.Percent

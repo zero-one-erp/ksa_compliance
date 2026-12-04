@@ -20,7 +20,7 @@ from frappe.contacts.doctype.address.address import Address
 from frappe.core.doctype.file.file import File
 from frappe.model.document import Document
 from frappe.translate import print_language
-from frappe.utils import now_datetime, get_link_to_form, strip, get_url
+from frappe.utils import cint, now_datetime, get_link_to_form, strip, get_url
 from frappe.utils.pdf import get_file_data_from_writer
 from pypdf import PdfWriter
 from result import is_err, Result, Err, Ok
@@ -714,7 +714,11 @@ def fix_rejection(id: str):
 
     from ksa_compliance.zatca_sending_rules import is_standard_transaction, send_on_submit
 
-    if send_on_submit(settings.sync_with_zatca, is_standard_transaction(new_siaf.invoice_type_transaction)):
+    if send_on_submit(
+        settings.sync_with_zatca,
+        is_standard_transaction(new_siaf.invoice_type_transaction),
+        paused=bool(cint(settings.sending_paused)),
+    ):
         frappe.utils.background_jobs.enqueue(
             'ksa_compliance.zatca_sending.send_pending_job', siaf_name=new_siaf.name, enqueue_after_commit=True
         )

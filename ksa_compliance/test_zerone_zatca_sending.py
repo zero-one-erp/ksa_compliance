@@ -61,7 +61,7 @@ def _siaf(name, invoice, status, docstatus=0, transaction='0200000', latest=1, d
     doc.db_insert()
 
 
-def _business_settings(name, company, status='Active', enabled=1, mode='Batches'):
+def _business_settings(name, company, status='Active', enabled=1, mode='Batches', paused=0):
     doc = frappe.new_doc('ZATCA Business Settings')
     doc.name, doc.company, doc.status, doc.enable_zatca_integration, doc.sync_with_zatca = (
         name,
@@ -70,6 +70,7 @@ def _business_settings(name, company, status='Active', enabled=1, mode='Batches'
         enabled,
         mode,
     )
+    doc.sending_paused = paused
     doc.db_insert()
 
 
@@ -161,6 +162,7 @@ class TestModeSelection(_SendingTestCase):
         resolver.mode.return_value = mode
         resolver.company.return_value = company
         resolver.near_reporting_limit.return_value = near
+        resolver.paused.return_value = False
         return resolver
 
     def test_the_hourly_run_per_mode(self):
@@ -970,3 +972,422 @@ class TestZatcaAnswerIsKeptOnARealRollback(unittest.TestCase):
             fields=['status', 'zatca_http_status_code'],
         )
         self.assertEqual([(log.status, log.zatca_http_status_code) for log in logs], [('Accepted', 200)])
+
+
+def _integration_log(name, invoice, siaf, doctype='Sales Invoice', status='Accepted'):
+    doc = frappe.new_doc('ZATCA Integration Log')
+    doc.name, doc.invoice_doctype, doc.invoice_reference, doc.invoice_additional_fields_reference, doc.status = (
+        name,
+        doctype,
+        invoice,
+        siaf,
+        status,
+    )
+    doc.db_insert()
+
+
+def _accept(doc):
+    doc.integration_status = 'Accepted'
+    frappe.db.set_value(SIAF, doc.name, {'integration_status': 'Accepted', 'docstatus': 1})
+    return Ok('Invoice sent to ZATCA. Integration status: Accepted')
+
+
+def _ask_to_wait(doc):
+    """ZATCA answered 429 or 5xx: the submit path stores Resend and keeps the document a draft."""
+    doc.integration_status = 'Resend'
+    frappe.db.set_value(SIAF, doc.name, 'integration_status', 'Resend')
+    return Ok('Invoice sent to ZATCA. Integration status: Resend')
+
+
+def _deny(denied):
+    def has_permission(doctype, ptype='read', doc=None, throw=False, **kwargs):
+        if ptype == denied:
+            if throw:
+                raise frappe.PermissionError
+            return False
+        return True
+
+    return has_permission
+
+
+class TestStatusControls(_SendingTestCase):
+    """The status list's new filters, search and sort, on top of the ones TestStatusList covers."""
+
+    def setUp(self):
+        super().setUp()
+        now = now_datetime()
+        _invoice('_ZS-SENT', now - datetime.timedelta(hours=2))
+        _siaf('_ZS-SIAF-SENT', '_ZS-SENT', 'Accepted', docstatus=1)
+        _integration_log('_ZS-LOG-SENT', '_ZS-SENT', '_ZS-SIAF-SENT')
+        _invoice('_ZS-PENDING', now - datetime.timedelta(hours=21))
+        _siaf('_ZS-SIAF-PENDING', '_ZS-PENDING', 'Resend')
+        _invoice('_ZS-FAILED', now - datetime.timedelta(hours=3), customer='_ZS Other')
+        _siaf('_ZS-SIAF-FAILED', '_ZS-FAILED', 'Rejected', docstatus=1, transaction='0100000')
+        _integration_log('_ZS-LOG-FAILED', '_ZS-FAILED', '_ZS-SIAF-FAILED', status='Rejected')
+        _invoice('_ZS-NOSIAF', now - datetime.timedelta(days=1))
+        frappe.db.set_value('Sales Invoice', '_ZS-SENT', 'grand_total', 1000)
+        frappe.db.set_value('Sales Invoice', '_ZS-NOSIAF', 'grand_total', 50)
+
+    def _names(self, **filters):
+        return sorted(
+            r['invoice']
+            for r in zatca_sending.get_sending_status(company=COMPANY, **filters)['data']
+            if r['invoice'].startswith('_ZS-')
+        )
+
+    def _order(self, **filters):
+        return [r['invoice'] for r in zatca_sending.get_sending_status(company=COMPANY, **filters)['data']]
+
+    def test_integration_status_filter(self):
+        self.assertEqual(self._names(integration_status='Resend'), ['_ZS-PENDING'])  # «ستُعاد المحاولة»
+        self.assertEqual(self._names(integration_status='["Accepted", "Rejected"]'), ['_ZS-FAILED', '_ZS-SENT'])
+        self.assertEqual(self._names(integration_status=['Corrected']), [])
+        result = zatca_sending.get_sending_status(company=COMPANY, integration_status='Resend')
+        self.assertEqual((result['total'], result['counts']), (1, {'sent': 0, 'not_sent': 1, 'failed': 0}))
+        for bogus in ('Sent', "Resend' or '1'='1", '["Resend", "x"]'):
+            with self.assertRaises(frappe.ValidationError, msg=bogus):
+                zatca_sending.get_sending_status(integration_status=bogus)
+
+    def test_attempted_filter(self):
+        self.assertEqual(self._names(attempted=1), ['_ZS-FAILED', '_ZS-SENT'])
+        self.assertEqual(self._names(attempted='0'), ['_ZS-NOSIAF', '_ZS-PENDING'])
+        self.assertEqual(len(self._names(attempted='')), 4)
+        with self.assertRaises(frappe.ValidationError):
+            zatca_sending.get_sending_status(attempted='1 or 1=1')
+
+    def test_amount_filter(self):
+        self.assertEqual(self._names(min_amount='500'), ['_ZS-SENT'])
+        self.assertEqual(self._names(max_amount=100), ['_ZS-NOSIAF'])
+        self.assertEqual(self._names(min_amount=100, max_amount=200), ['_ZS-FAILED', '_ZS-PENDING'])
+        for bad in ({'min_amount': 'abc'}, {'min_amount': 300, 'max_amount': 200}):
+            with self.assertRaises(frappe.ValidationError, msg=bad):
+                zatca_sending.get_sending_status(**bad)
+
+    def test_search_by_number_or_customer(self):
+        self.assertEqual(self._names(search='zs-fail'), ['_ZS-FAILED'])
+        self.assertEqual(self._names(search='_ZS Other'), ['_ZS-FAILED'])  # customer
+        self.assertEqual(len(self._names(search='_ZS')), 4)
+        # LIKE wildcards are matched as text: «ZS_SENT» does not match «ZS-SENT», «%» matches no name
+        self.assertEqual(self._names(search='ZS_SENT'), [])
+        self.assertEqual(self._names(search='%'), [])
+        # a hostile search is only text
+        self.assertEqual(self._names(search="x' or '1'='1"), [])
+        self.assertEqual(self._names(search='%(companies)s'), [])
+        with self.assertRaises(frappe.ValidationError):
+            zatca_sending.get_sending_status(search='x' * 141)
+
+    def test_the_search_reaches_the_database_as_a_parameter(self):
+        real_sql = frappe.db.sql
+        with mock.patch.object(zatca_sending.frappe.db, 'sql', side_effect=real_sql) as sql:
+            zatca_sending.get_sending_status(company=COMPANY, search="o'brien%")
+        for call in sql.call_args_list:
+            self.assertNotIn('brien', str(call.args[0]))
+        params = [c.args[1] for c in sql.call_args_list if len(c.args) > 1 and isinstance(c.args[1], dict)]
+        self.assertTrue(any(p.get('zs_search') == "%o'brien\\%%" for p in params))
+
+    def test_order_by(self):
+        self.assertEqual(self._order(order_by='amount_desc')[0], '_ZS-SENT')
+        self.assertEqual(self._order(order_by='amount_asc')[0], '_ZS-NOSIAF')
+        self.assertEqual(self._order(order_by='deadline')[0], '_ZS-PENDING')  # the only one with a deadline
+        oldest = ['_ZS-NOSIAF', '_ZS-PENDING', '_ZS-FAILED', '_ZS-SENT']
+        self.assertEqual(self._order(order_by='posting_asc'), oldest)
+        self.assertEqual(self._order(order_by='posting_desc'), oldest[::-1])
+        self.assertEqual(self._order(sort='oldest'), oldest)  # the old argument still works
+
+    def test_order_by_is_a_whitelist(self):
+        real_sql = frappe.db.sql
+        for bad in ('grand_total desc', 'posting_date; drop table `tabSales Invoice`', '(select sleep(5))'):
+            with mock.patch.object(zatca_sending.frappe.db, 'sql', side_effect=real_sql) as sql:
+                with self.assertRaises(frappe.ValidationError, msg=bad):
+                    zatca_sending.get_sending_status(order_by=bad)
+            # Refused before the status query runs. Frappe may still read its own tables (the refusal's translation
+            # loads DocType and Translation rows), so only queries on the invoices or the bad value itself count.
+            ours = [
+                c.args[0]
+                for c in sql.call_args_list
+                if 'Sales Invoice' in c.args[0]
+                or 'Payment Entry' in c.args[0]
+                or 'POS Invoice' in c.args[0]
+                or bad in c.args[0]
+            ]
+            self.assertEqual(ours, [], bad)
+
+    def test_new_filters_keep_the_permission_filtering(self):
+        # The doctype's match conditions (user permissions, owner rules) still apply under every new filter
+        hidden = " and (`tabSales Invoice`.name != '_ZS-FAILED')"
+        with mock.patch('frappe.desk.reportview.get_match_cond', return_value=hidden):
+            for filters in (
+                {'search': '_ZS Other'},
+                {'integration_status': 'Rejected'},
+                {'attempted': 1},
+                {'min_amount': 100, 'max_amount': 200},
+                {'order_by': 'deadline'},
+            ):
+                self.assertNotIn('_ZS-FAILED', self._names(**filters), filters)
+        # and a company the user may not read is refused whatever the filters
+        with self.assertRaises(frappe.PermissionError):
+            zatca_sending.get_sending_status(company='_ZS Not Mine', search='_ZS', order_by='amount_desc')
+        # without read on the doctype nothing is listed
+        with mock.patch.object(zatca_sending.frappe, 'has_permission', side_effect=_deny('read')):
+            with self.assertRaises(frappe.PermissionError):
+                zatca_sending.get_sending_status(search='_ZS')
+
+
+class TestSendingPaused(_SendingTestCase):
+    def setUp(self):
+        super().setUp()
+        _business_settings('_ZS-ZBS', COMPANY)
+        _invoice('_ZS-INV-P1', now_datetime() - datetime.timedelta(hours=1))
+        _siaf('_ZS-SIAF-P1', '_ZS-INV-P1', 'Resend', transaction='0100000')
+        _invoice('_ZS-INV-P2', now_datetime() - datetime.timedelta(hours=1))
+        _siaf('_ZS-SIAF-P2', '_ZS-INV-P2', 'Ready For Batch')
+
+    def _paused(self):
+        return frappe.db.get_value('ZATCA Business Settings', '_ZS-ZBS', 'sending_paused')
+
+    def _run(self, **kwargs):
+        sent = []
+
+        def submit(doc):
+            sent.append(doc.name)
+            return _accept(doc)
+
+        with mock.patch.object(SalesInvoiceAdditionalFields, 'submit_to_zatca', autospec=True, side_effect=submit):
+            from ksa_compliance.background_jobs import sync_e_invoices
+
+            sync_e_invoices(**kwargs)
+        return [n for n in sent if n.startswith('_ZS-')]
+
+    def test_a_zatca_manager_pauses_and_resumes(self):
+        self.assertEqual(zatca_sending.set_sending_paused(COMPANY, 1), {'company': COMPANY, 'sending_paused': 1})
+        self.assertEqual(self._paused(), 1)
+        self.assertEqual(zatca_sending.set_sending_paused(COMPANY, '0')['sending_paused'], 0)
+        self.assertEqual(self._paused(), 0)
+
+    def test_only_a_zatca_manager_may_set_it(self):
+        _user('_zs-accounts@example.com', roles=('Accounts Manager',))
+        frappe.set_user('_zs-accounts@example.com')
+        with self.assertRaises(frappe.PermissionError):
+            zatca_sending.set_sending_paused(COMPANY, 1)
+        # the role is checked on the server even when the settings' write permission would allow it
+        with (
+            mock.patch.object(zatca_sending.frappe, 'has_permission', return_value=True),
+            self.assertRaises(frappe.PermissionError),
+        ):
+            zatca_sending.set_sending_paused(COMPANY, 1)
+        frappe.set_user('Administrator')
+        # and the role alone is not enough without write on that company's settings
+        with (
+            mock.patch.object(zatca_sending.frappe, 'has_permission', side_effect=_deny('write')),
+            self.assertRaises(frappe.PermissionError),
+        ):
+            zatca_sending.set_sending_paused(COMPANY, 1)
+        self.assertEqual(self._paused(), 0)
+
+    def test_it_is_per_company(self):
+        _business_settings('_ZS-ZBS-B', '_ZS Company B')
+        with self.assertRaises(frappe.PermissionError):  # not among the user's companies
+            zatca_sending.set_sending_paused('_ZS Company B', 1)
+        with self.assertRaises(frappe.PermissionError):
+            zatca_sending.set_sending_paused('_ZS Not Mine', 1)
+        zatca_sending.set_sending_paused(COMPANY, 1)
+        self.assertEqual(frappe.db.get_value('ZATCA Business Settings', '_ZS-ZBS-B', 'sending_paused'), 0)
+        self.assertEqual(zatca_sending.get_sending_status(company=COMPANY)['paused_companies'], [COMPANY])
+
+    def test_the_hourly_and_scheduled_jobs_skip_a_paused_company(self):
+        self.assertIn('_ZS-SIAF-P1', self._run())  # not paused: the hourly job retries it
+        frappe.db.set_value(SIAF, '_ZS-SIAF-P1', {'integration_status': 'Resend', 'docstatus': 0})
+        zatca_sending.set_sending_paused(COMPANY, 1)
+        self.assertEqual(self._run(), [])
+        self.assertEqual(self._run(companies=[COMPANY]), [])
+        # sending now by hand still sends
+        with mock.patch.object(SalesInvoiceAdditionalFields, 'submit_to_zatca', autospec=True, side_effect=_accept):
+            self.assertTrue(zatca_sending.send_now('_ZS-INV-P1')['sent'])
+
+    def test_the_dispatcher_skips_a_paused_company(self):
+        _business_settings('_ZS-ZBS-D1', '_ZS Due', mode='Every 24 hours')
+        _business_settings('_ZS-ZBS-D2', '_ZS Due Paused', mode='Every 24 hours', paused=1)
+        with mock.patch.object(zatca_sending.frappe, 'enqueue') as enqueue:
+            zatca_sending.dispatch_scheduled_sending()
+        companies = [c.kwargs['companies'][0] for c in enqueue.call_args_list]
+        self.assertIn('_ZS Due', companies)
+        self.assertNotIn('_ZS Due Paused', companies)
+
+    def test_a_send_in_flight_is_not_paused(self):
+        sent = []
+
+        def submit(doc):
+            # the manager pauses while this invoice is with ZATCA
+            if not sent:
+                zatca_sending.set_sending_paused(COMPANY, 1)
+            sent.append(doc.name)
+            return _accept(doc)
+
+        with mock.patch.object(SalesInvoiceAdditionalFields, 'submit_to_zatca', autospec=True, side_effect=submit):
+            from ksa_compliance.background_jobs import sync_e_invoices
+
+            sync_e_invoices(companies=[COMPANY])
+        ours = [n for n in sent if n.startswith('_ZS-')]
+        self.assertEqual(len(ours), 1)  # the next one waits
+        self.assertEqual(frappe.db.get_value(SIAF, ours[0], 'integration_status'), 'Accepted')  # this one finished
+
+
+class TestPauseHoldsSendOnSubmit(_SendingTestCase):
+    """D-20261124-218, «Pause holds them too»: while a Live company is paused, a simplified invoice, a simplified
+    prepayment and a fix-rejection regeneration are not sent on submit; standard ones are still cleared. Sending by
+    hand still works (D-20261124-210)."""
+
+    def _settings(self, paused):
+        return frappe._dict(enable_zatca_integration=1, sync_with_zatca='Live', sending_paused=paused)
+
+    def _new_siaf(self, transaction, name='_ZS-SIAF-HOLD'):
+        siaf = mock.MagicMock(invoice_type_transaction=transaction)
+        siaf.name = name
+        return siaf
+
+    def _invoice_submit(self, paused, transaction):
+        invoice = frappe._dict(doctype='Sales Invoice', name='_ZS-HOLD', company=COMPANY, is_consolidated=0)
+        with (
+            mock.patch.object(si_hooks, '_should_enable_zatca_for_invoice', return_value=True),
+            mock.patch.object(si_hooks.ZATCABusinessSettings, 'for_invoice', return_value=self._settings(paused)),
+            mock.patch.object(
+                si_hooks.SalesInvoiceAdditionalFields, 'create_for_invoice', return_value=self._new_siaf(transaction)
+            ),
+            mock.patch.object(si_hooks.ZATCAPrecomputedInvoice, 'for_invoice', return_value=None),
+            mock.patch.object(si_hooks.frappe.utils.background_jobs, 'enqueue') as enqueue,
+        ):
+            si_hooks.create_sales_invoice_additional_fields_doctype(invoice, 'on_submit')
+        return enqueue.called
+
+    def _prepayment_submit(self, paused, transaction):
+        entry = frappe._dict(doctype='Payment Entry', name='_ZS-PE-HOLD', company=COMPANY, custom_prepayment_invoice=1)
+        with (
+            mock.patch.object(pe_hooks.ZATCABusinessSettings, 'for_invoice', return_value=self._settings(paused)),
+            mock.patch.object(
+                pe_hooks.SalesInvoiceAdditionalFields, 'create_for_invoice', return_value=self._new_siaf(transaction)
+            ),
+            mock.patch.object(pe_hooks.frappe.utils.background_jobs, 'enqueue') as enqueue,
+        ):
+            pe_hooks.create_prepayment_invoice_additional_fields_doctype(entry, 'on_submit')
+        return enqueue.called
+
+    def _fix_rejection(self, paused, transaction):
+        old = mock.MagicMock(precomputed_invoice=None, is_latest=1, sales_invoice='_ZS-HOLD')
+        old.invoice_doctype = 'Sales Invoice'
+        with (
+            mock.patch.object(siaf_module.frappe, 'has_permission', return_value=True),
+            mock.patch.object(siaf_module.frappe, 'get_doc', return_value=old),
+            mock.patch.object(siaf_module.ZATCABusinessSettings, 'for_invoice', return_value=self._settings(paused)),
+            mock.patch.object(
+                siaf_module.SalesInvoiceAdditionalFields, 'create_for_invoice', return_value=self._new_siaf(transaction)
+            ),
+            mock.patch.object(siaf_module, 'get_link_to_form', return_value=''),
+            mock.patch.object(siaf_module.frappe.utils.background_jobs, 'enqueue') as enqueue,
+        ):
+            siaf_module.fix_rejection('_ZS-SIAF-OLD')
+        return enqueue.called
+
+    def test_a_paused_live_company_holds_simplified_sends_on_submit(self):
+        for submit in (self._invoice_submit, self._prepayment_submit, self._fix_rejection):
+            self.assertTrue(submit(0, '0200000'), submit.__name__)  # not paused: Live sends at once
+            self.assertFalse(submit(1, '0200000'), submit.__name__)  # paused: held
+
+    def test_standard_invoices_are_still_cleared_while_paused(self):
+        for submit in (self._invoice_submit, self._prepayment_submit, self._fix_rejection):
+            self.assertTrue(submit(1, '0100000'), submit.__name__)
+
+
+class TestSendAllDue(_SendingTestCase):
+    def setUp(self):
+        super().setUp()
+        _business_settings('_ZS-ZBS', COMPANY)
+        now = now_datetime()
+        self.due = []
+        for i in range(zatca_sending.BULK_LIMIT + 5):
+            name = f'_ZS-DUE-{i:03d}'
+            _invoice(name, now - datetime.timedelta(hours=10, minutes=i))
+            _siaf(f'_ZS-SIAF-DUE-{i:03d}', name, ('Ready For Batch', 'Resend', 'Corrected')[i % 3])
+            self.due.append(name)
+        self.due.reverse()  # oldest first
+        _invoice('_ZS-FINAL', now)
+        _siaf('_ZS-SIAF-FINAL', '_ZS-FINAL', 'Accepted', docstatus=1)
+        _invoice('_ZS-OTHER', now, company='_ZS Company B')
+        _siaf('_ZS-SIAF-OTHER', '_ZS-OTHER', 'Ready For Batch')
+
+    def _queue(self):
+        with mock.patch('frappe.utils.background_jobs.enqueue', return_value=mock.MagicMock()) as enqueue:
+            queued = zatca_sending.send_all_due(COMPANY)
+        return queued, enqueue
+
+    def test_queues_every_due_invoice_of_the_company_past_the_bulk_limit(self):
+        queued, enqueue = self._queue()
+        enqueue.assert_called_once()
+        kwargs = enqueue.call_args.kwargs
+        self.assertEqual(kwargs['job_id'], zatca_sending._bulk_job_id(COMPANY))  # one run per company
+        self.assertTrue(kwargs['deduplicate'])
+        self.assertEqual([n for n in kwargs['invoices'] if n.startswith('_ZS-')], self.due)
+        self.assertGreater(len(self.due), zatca_sending.BULK_LIMIT)
+        self.assertEqual(queued['jobs'][0]['company'], COMPANY)
+
+    def test_a_second_run_is_refused_while_one_is_queued_or_running(self):
+        with mock.patch('frappe.utils.background_jobs.enqueue', return_value=None):
+            with self.assertRaises(frappe.ValidationError):
+                zatca_sending.send_all_due(COMPANY)
+
+    def test_the_run_takes_the_company_lock(self):
+        queued, _ = self._queue()
+        with (
+            zatca_sending._company_run_lock(COMPANY) as held,
+            mock.patch.object(SalesInvoiceAdditionalFields, 'submit_to_zatca') as submit,
+        ):
+            self.assertTrue(held)
+            zatca_sending.send_all_due_job(queued['bulk_id'], COMPANY, self.due, 'Sales Invoice')
+        submit.assert_not_called()
+        status = zatca_sending.get_bulk_send_status(queued['bulk_id'])
+        self.assertEqual((status['done'], status['sent'], status['failed']), (True, 0, len(self.due)))
+
+    def test_only_a_zatca_manager_of_a_readable_company_may_start_it(self):
+        with self.assertRaises(frappe.PermissionError):
+            zatca_sending.send_all_due('_ZS Not Mine')
+        _user('_zs-accounts@example.com', roles=('Accounts Manager',))
+        frappe.set_user('_zs-accounts@example.com')
+        with (
+            mock.patch('frappe.utils.background_jobs.enqueue') as enqueue,
+            mock.patch.object(zatca_sending.frappe, 'has_permission', return_value=True),
+            self.assertRaises(frappe.PermissionError),
+        ):
+            zatca_sending.send_all_due(COMPANY)
+        enqueue.assert_not_called()
+
+    def test_the_submit_right_is_checked_per_invoice(self):
+        queued, _ = self._queue()
+        with (
+            mock.patch.object(zatca_sending.frappe, 'has_permission', side_effect=_deny('submit')),
+            mock.patch.object(SalesInvoiceAdditionalFields, 'submit_to_zatca') as submit,
+        ):
+            zatca_sending.send_all_due_job(queued['bulk_id'], COMPANY, self.due[:3], 'Sales Invoice')
+        submit.assert_not_called()
+        status = zatca_sending.get_bulk_send_status(queued['bulk_id'])
+        self.assertEqual((status['sent'], status['failed']), (0, 3))
+
+    def test_sends_through_the_locked_path_and_backs_off_when_zatca_asks_to_wait(self):
+        queued, _ = self._queue()
+        with mock.patch.object(
+            SalesInvoiceAdditionalFields, 'submit_to_zatca', autospec=True, side_effect=_ask_to_wait
+        ) as submit:
+            zatca_sending.send_all_due_job(queued['bulk_id'], COMPANY, self.due, 'Sales Invoice')
+        self.assertEqual(submit.call_count, zatca_sending.rules.RUN_STOP_AFTER_RETRYING)
+        status = zatca_sending.get_bulk_send_status(queued['bulk_id'])
+        self.assertTrue(status['done'])
+        self.assertEqual((status['sent'], status['retrying'], status['failed']), (0, len(self.due), 0))
+
+    def test_sends_every_due_invoice(self):
+        queued, _ = self._queue()
+        with zatca_sending._send_lock('_ZS-SIAF-DUE-000'):  # another sender has this one in hand
+            with mock.patch.object(
+                SalesInvoiceAdditionalFields, 'submit_to_zatca', autospec=True, side_effect=_accept
+            ) as submit:
+                zatca_sending.send_all_due_job(queued['bulk_id'], COMPANY, self.due, 'Sales Invoice')
+        self.assertEqual(submit.call_count, len(self.due) - 1)
+        status = zatca_sending.get_bulk_send_status(queued['bulk_id'])
+        self.assertEqual((status['done'], status['sent'], status['retrying']), (True, len(self.due) - 1, 1))
