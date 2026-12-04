@@ -23,12 +23,13 @@ from frappe.translate import print_language
 from frappe.utils import now_datetime, get_link_to_form, strip, get_url
 from frappe.utils.pdf import get_file_data_from_writer
 from pypdf import PdfWriter
-from result import is_err, Result, Err, Ok, is_ok
+from result import is_err, Result, Err, Ok
 
 from ksa_compliance import SALES_INVOICE_CODE, DEBIT_NOTE_CODE, CREDIT_NOTE_CODE, PREPAYMENT_INVOICE_CODE
 from ksa_compliance import logger
 from ksa_compliance import zatca_api as api
 from ksa_compliance import zatca_cli as cli
+from ksa_compliance import zatca_sending_rules
 from ksa_compliance.generate_xml import generate_xml_file
 from ksa_compliance.invoice import InvoiceMode, InvoiceType
 from ksa_compliance.ksa_compliance.doctype.zatca_business_settings.zatca_business_settings import ZATCABusinessSettings
@@ -82,6 +83,7 @@ class SalesInvoiceAdditionalFields(Document):
         charge_indicator: DF.Check
         charge_vat_category_code: DF.Data | None
         code_for_allowance_reason: DF.Data | None
+        deadline_alert_sent: DF.Check
         fatoora_invoice_discount_amount: DF.Float
         integration_status: DF.Literal[
             '',
@@ -173,6 +175,9 @@ class SalesInvoiceAdditionalFields(Document):
                             {'sales_invoice': self.sales_invoice, 'invoice_doctype': self.invoice_doctype}, 'is_latest', 0)
 
         if self.precomputed:
+            # A device computed the XML; the type still decides how it is sent (a standard one is cleared at once),
+            # which the report's type filter and the 24 hour alert read too
+            self.invoice_type_transaction = self._precomputed_invoice_type_transaction()
             return
 
         settings = ZATCABusinessSettings.for_invoice(self.sales_invoice, self.invoice_doctype)
@@ -198,6 +203,27 @@ class SalesInvoiceAdditionalFields(Document):
             self._set_branch_details(sales_invoice)
 
         self._prepare_for_zatca(settings, invoice_type)
+
+    def _precomputed_invoice_type_transaction(self) -> Optional[str]:
+        """The type a device-computed invoice was signed as (InvoiceTypeCode/@name in its XML), else the one the
+        business settings and buyer give, as for an invoice computed here."""
+        from ksa_compliance.zatca_sending_rules import transaction_from_xml
+
+        from_xml = transaction_from_xml(self.invoice_xml)
+        if from_xml:
+            return from_xml
+        try:
+            settings = ZATCABusinessSettings.for_invoice(self.sales_invoice, self.invoice_doctype)
+            if not settings:
+                return None
+            invoice = cast(
+                SalesInvoice | POSInvoice | PaymentEntry, frappe.get_doc(self.invoice_doctype, self.sales_invoice)
+            )
+            invoice_type = _get_invoice_type(settings, self._get_buyer_doc(invoice))
+            return _get_invoice_type_transaction(invoice_type, _check_invoice_for_export(invoice))
+        except Exception:
+            logger.warning(f'Could not tell the invoice type of precomputed {self.sales_invoice}', exc_info=True)
+            return None
 
     def _prepare_for_zatca(self, settings: ZATCABusinessSettings, invoice_type: InvoiceType):
         counting_settings_id, pre_invoice_counter, pre_invoice_hash = frappe.db.get_values(
@@ -315,18 +341,30 @@ class SalesInvoiceAdditionalFields(Document):
         integration_status = self._send_xml_via_api(
             signed_xml, self.invoice_hash, invoice_type, settings.fatoora_server_url, token, secret
         )
+        if self.flags.get('commit_zatca_answer'):
+            # ZATCA has answered: its answer (the status and the integration log inserted above) is committed now, so
+            # a failing save() or submit() below cannot roll it back and a later run cannot send the invoice again.
+            # Only the locked send path asks for this; the compliance checks run inside a transaction rolled back.
+            frappe.db.set_value(
+                self.doctype,
+                self.name,
+                {'integration_status': self.integration_status, 'last_attempt': self.last_attempt},
+                update_modified=False,
+            )
+            frappe.db.commit()
 
         # Regardless of what happened, save the side effects of the API call.
         # Background jobs run as the invoice submitter; they often lack Write/Submit
         # on this DocType while still being allowed to post Sales Invoice.
         self.save(ignore_permissions=True)
 
-        # Resend means we keep ourselves as draft to be picked up by the next run of the background job
+        # Resend means we keep ourselves as draft to be picked up by the next run of the background job. A refused
+        # certificate or secret (401/403) is logged under its own title: it needs an admin, not just time.
         if integration_status == 'Resend':
-            frappe.log_error(
-                title='ZATCA Resend Error',
-                message=f"Sending invoice {self.sales_invoice} through {self.name} failed with 'Resend' status.",
+            title, message = zatca_sending_rules.resend_log(
+                self.flags.get('zatca_http_status_code'), self.sales_invoice, self.name
             )
+            frappe.log_error(title=title, message=message)
         else:
             # Any case other than resend is submitted
             self.allow_submit = 1
@@ -499,6 +537,8 @@ class SalesInvoiceAdditionalFields(Document):
         )
         self.integration_status = integration_status
         self.last_attempt = now_datetime()
+        # Kept for the caller: a Resend after 401/403 (refused certificate or secret) is reported apart
+        self.flags.zatca_http_status_code = status_code
         return integration_status
 
     def _compute_sum_of_charges(self, taxes: list) -> float:
@@ -659,6 +699,16 @@ def fix_rejection(id: str):
             )
         )
 
+    # Only a submitted, rejected document is fixed: on a pending one, a new document would leave the old draft to be
+    # reported too (the Desk button shows only for Rejected; this is the server's own check)
+    if siaf.docstatus != 1 or siaf.integration_status != 'Rejected':
+        fthrow(
+            ft(
+                'Only a submitted, rejected Sales Invoice Additional Fields can be fixed; this one is $status',
+                status=_(siaf.integration_status or 'Draft'),
+            )
+        )
+
     settings = ZATCABusinessSettings.for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
     if not settings:
         fthrow(ft('Missing ZATCA business settings for sales invoice: $invoice', invoice=siaf.sales_invoice))
@@ -666,48 +716,27 @@ def fix_rejection(id: str):
     new_siaf = SalesInvoiceAdditionalFields.create_for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
     new_siaf.insert(ignore_permissions=True)
 
-    if settings.is_live_sync:
-        frappe.utils.background_jobs.enqueue(_submit_additional_fields, doc=new_siaf, enqueue_after_commit=True)
+    from ksa_compliance.zatca_sending_rules import is_standard_transaction, send_on_submit
+
+    if send_on_submit(settings.sync_with_zatca, is_standard_transaction(new_siaf.invoice_type_transaction)):
+        frappe.utils.background_jobs.enqueue(
+            'ksa_compliance.zatca_sending.send_pending_job', siaf_name=new_siaf.name, enqueue_after_commit=True
+        )
 
     frappe.msgprint(ft('Created $link', link=get_link_to_form('Sales Invoice Additional Fields', new_siaf.name)))
 
 
 def _get_integration_status(code: int) -> ZatcaIntegrationStatus:
-    status_map = cast(
-        dict[int, ZatcaIntegrationStatus],
-        {
-            200: 'Accepted',
-            202: 'Accepted with warnings',
-            208: 'Duplicate',
-            303: 'Clearance switched off',
-            401: 'Rejected',
-            400: 'Rejected',
-            409: 'Duplicate',
-            413: 'Resend',
-            429: 'Resend',
-            500: 'Resend',
-            503: 'Resend',
-            504: 'Resend',
-        },
-    )
-    if code and code in status_map:
-        return status_map[code]
-    elif code and 200 <= code < 300:
-        return 'Accepted'
-    else:
-        return 'Resend'
+    # The map lives with the sending rules so it can be tested off a site: 401/403 (a refused certificate or secret)
+    # are Resend, not Rejected (ZR-468); 400 stays Rejected
+    return cast(ZatcaIntegrationStatus, zatca_sending_rules.integration_status_for(code))
 
 
 def _submit_additional_fields(doc: SalesInvoiceAdditionalFields):
-    current_modified = frappe.db.get_value('Sales Invoice Additional Fields', doc.name, 'modified')
-    if current_modified and str(current_modified) != str(doc.modified):
-        logger.info(f'Reloading {doc.name} because it was modified after enqueue')
-        doc.reload()
+    # Kept for jobs enqueued before an upgrade; they go through the locked path by name, like new ones.
+    from ksa_compliance.zatca_sending import send_pending
 
-    logger.info(f'Submitting {doc.name}')
-    result = doc.submit_to_zatca()
-    message = result.ok_value if is_ok(result) else result.err_value
-    logger.info(f'Submission result: {message}')
+    send_pending(doc.name)
 
 
 @frappe.whitelist()
