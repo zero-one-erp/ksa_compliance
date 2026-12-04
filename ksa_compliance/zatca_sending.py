@@ -116,7 +116,14 @@ def send_pending(siaf_name: str) -> dict:
             return _send_result(siaf_name, status, _('Sending failed; it will be tried again'), None)
 
         status = frappe.db.get_value(SIAF, siaf_name, 'integration_status')
-        if is_ok(result) and rules.send_outcome(status) == 'retrying':
+        http_code = doc.flags.get('zatca_http_status_code')
+        if status == 'Resend' and rules.is_auth_failure(http_code):
+            # ZATCA refused the certificate or secret, not the invoice (ZR-468): say what to fix
+            message = _(
+                'ZATCA refused the certificate or secret (HTTP {0}). Renew the certificate or fix the secret in the '
+                'ZATCA settings; the invoice stays pending and will be sent again.'
+            ).format(http_code)
+        elif is_ok(result) and rules.send_outcome(status) == 'retrying':
             # No usable answer (ZATCA unreachable, busy or timing out): nothing was sent yet, so never say «sent»
             message = _('Sending failed; it will be tried again')
         elif is_ok(result) and status in rules.ALREADY_AT_ZATCA_STATUSES:

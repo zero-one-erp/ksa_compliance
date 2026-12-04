@@ -196,6 +196,56 @@ class TestSendOutcome(unittest.TestCase):
             self.assertEqual(rules.send_outcome(status), 'retrying', status)
 
 
+class TestZatcaAnswers(unittest.TestCase):
+    """ZATCA's HTTP answer and the status it leaves (ZR-468): a refused certificate or secret is not a rejection."""
+
+    def test_a_refused_certificate_or_secret_stays_pending(self):
+        for code in (401, 403):
+            status = rules.integration_status_for(code)
+            self.assertEqual(status, 'Resend', code)
+            self.assertIn(status, rules.PENDING_STATUSES)
+            self.assertEqual(rules.send_outcome(status), 'retrying', code)
+            self.assertEqual(rules.status_group(status), 'not_sent', code)
+            self.assertTrue(rules.is_auth_failure(code))
+
+    def test_a_refused_invoice_is_still_final(self):
+        self.assertEqual(rules.integration_status_for(400), 'Rejected')
+        self.assertEqual(rules.send_outcome('Rejected'), 'failed')
+        self.assertFalse(rules.is_auth_failure(400))
+
+    def test_the_other_answers_keep_their_status(self):
+        cases = {
+            200: 'Accepted',
+            201: 'Accepted',
+            202: 'Accepted with warnings',
+            208: 'Duplicate',
+            303: 'Clearance switched off',
+            409: 'Duplicate',
+            413: 'Resend',
+            418: 'Resend',
+            429: 'Resend',
+            500: 'Resend',
+            503: 'Resend',
+            504: 'Resend',
+            0: 'Resend',
+            None: 'Resend',
+        }
+        for code, status in cases.items():
+            self.assertEqual(rules.integration_status_for(code), status, code)
+
+    def test_a_refused_certificate_is_logged_under_its_own_title(self):
+        for code in (401, 403):
+            title, message = rules.resend_log(code, 'ACC-SINV-1', 'SIAF-1')
+            self.assertEqual(title, rules.AUTH_FAILURE_LOG_TITLE)
+            for text in (f'HTTP {code}', 'ACC-SINV-1', 'SIAF-1', 'certificate', 'secret'):
+                self.assertIn(text, message)
+        for code in (500, 429, 0, None):
+            title, message = rules.resend_log(code, 'ACC-SINV-1', 'SIAF-1')
+            self.assertEqual(title, rules.RESEND_LOG_TITLE, code)
+            self.assertNotIn('certificate', message)
+        self.assertNotEqual(rules.AUTH_FAILURE_LOG_TITLE, rules.RESEND_LOG_TITLE)
+
+
 class TestTransactionFromXml(unittest.TestCase):
     """Device-computed invoices carry their type only in the signed XML (BR-KSA-06, InvoiceTypeCode/@name)."""
 

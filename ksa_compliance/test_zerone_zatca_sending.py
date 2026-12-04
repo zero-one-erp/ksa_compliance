@@ -13,7 +13,7 @@ from unittest import mock
 
 import frappe
 from frappe.utils import now_datetime
-from result import Ok
+from result import Err, Ok
 
 from ksa_compliance import zatca_sending
 from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields.sales_invoice_additional_fields import (
@@ -23,6 +23,7 @@ from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields impor
     sales_invoice_additional_fields as siaf_module,
 )
 from ksa_compliance.invoice import InvoiceMode
+from ksa_compliance.zatca_api import ReportOrClearInvoiceError, ReportOrClearInvoiceResult
 from ksa_compliance.standard_doctypes import sales_invoice as si_hooks
 from ksa_compliance.standard_doctypes.payment_entry import payment_entry as pe_hooks
 from ksa_compliance.zerone_test_support import ZeroneSiteTestCase
@@ -970,3 +971,87 @@ class TestZatcaAnswerIsKeptOnARealRollback(unittest.TestCase):
             fields=['status', 'zatca_http_status_code'],
         )
         self.assertEqual([(log.status, log.zatca_http_status_code) for log in logs], [('Accepted', 200)])
+
+
+class TestRefusedCertificate(_SendingTestCase):
+    """ZR-468: ZATCA answering 401/403 (expired or revoked certificate, wrong secret) leaves the invoice pending under
+    its own Error Log title, and it is sent once the certificate is fixed. 400 stays a final rejection. The real
+    submit path runs; only ZATCA's HTTP call and the invoice's XML and settings are stood in for."""
+
+    def setUp(self):
+        super().setUp()
+        _invoice('_ZS-INV-1', now_datetime())
+        _siaf('_ZS-SIAF-1', '_ZS-INV-1', 'Ready For Batch')
+        settings = mock.MagicMock(
+            security_token='token', production_security_token='token', fatoora_server_url='https://zatca.invalid'
+        )
+        settings.get_password.return_value = 'secret'
+        for patcher in (
+            mock.patch.object(siaf_module.ZATCABusinessSettings, 'for_invoice', return_value=settings),
+            mock.patch.object(SalesInvoiceAdditionalFields, '_get_buyer_doc', return_value=None),
+            mock.patch.object(SalesInvoiceAdditionalFields, 'get_signed_xml', return_value='<Invoice/>'),
+            mock.patch.object(siaf_module, '_get_invoice_type', return_value='Simplified'),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _zatca_answers(code):
+        if code >= 300:
+            return mock.patch.object(
+                siaf_module.api,
+                'report_invoice',
+                return_value=(Err(ReportOrClearInvoiceError(response='{"code": "Invalid-token"}', error='')), code),
+            )
+        ok = ReportOrClearInvoiceResult(
+            status='REPORTED', invoice_hash=None, cleared_invoice=None, warnings=[], errors=[], raw_response='{}'
+        )
+        return mock.patch.object(siaf_module.api, 'report_invoice', return_value=(Ok(ok), code))
+
+    def _send(self, code):
+        with self._zatca_answers(code), mock.patch.object(siaf_module.frappe, 'log_error') as log_error:
+            result = zatca_sending.send_now('_ZS-INV-1')
+        return result, log_error
+
+    def test_a_refused_certificate_leaves_the_invoice_pending(self):
+        for code in (401, 403):
+            frappe.db.set_value(SIAF, '_ZS-SIAF-1', {'integration_status': 'Ready For Batch', 'docstatus': 0})
+            result, log_error = self._send(code)
+            self.assertEqual(
+                frappe.db.get_value(SIAF, '_ZS-SIAF-1', ['integration_status', 'docstatus']), ('Resend', 0), code
+            )
+            self.assertEqual(
+                (result['sent'], result['outcome'], result['status_group']), (False, 'retrying', 'not_sent')
+            )
+            self.assertIn(f'HTTP {code}', result['message'])
+            log_error.assert_called_once()
+            self.assertEqual(log_error.call_args.kwargs['title'], 'ZATCA Certificate or Secret Refused')
+            self.assertTrue(
+                frappe.db.exists(
+                    'ZATCA Integration Log',
+                    {
+                        'invoice_additional_fields_reference': '_ZS-SIAF-1',
+                        'status': 'Resend',
+                        'zatca_http_status_code': code,
+                    },
+                )
+            )
+
+    def test_it_is_sent_once_the_certificate_is_fixed(self):
+        self._send(401)
+        result, log_error = self._send(200)
+        self.assertEqual(frappe.db.get_value(SIAF, '_ZS-SIAF-1', ['integration_status', 'docstatus']), ('Accepted', 1))
+        self.assertTrue(result['sent'])
+        log_error.assert_not_called()
+
+    def test_a_passing_trouble_keeps_the_old_title(self):
+        result, log_error = self._send(503)
+        self.assertEqual(frappe.db.get_value(SIAF, '_ZS-SIAF-1', 'integration_status'), 'Resend')
+        self.assertEqual(log_error.call_args.kwargs['title'], 'ZATCA Resend Error')
+        self.assertNotIn('HTTP', result['message'])
+
+    def test_a_refused_invoice_is_still_rejected(self):
+        result, log_error = self._send(400)
+        self.assertEqual(frappe.db.get_value(SIAF, '_ZS-SIAF-1', ['integration_status', 'docstatus']), ('Rejected', 1))
+        self.assertEqual(result['outcome'], 'failed')
+        log_error.assert_not_called()
