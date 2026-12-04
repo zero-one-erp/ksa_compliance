@@ -390,6 +390,39 @@ class TestSendNow(_SendingTestCase):
             )
             self.assertEqual(frappe.db.get_value(SIAF, '_ZS-SIAF-1', 'integration_status'), status)
 
+    def test_a_superseded_draft_is_never_sent(self):
+        # fix_rejection (or anything else) made a newer document for the invoice; the old draft stays pending
+        _siaf('_ZS-SIAF-OLD', '_ZS-INV-1', 'Resend', latest=0)
+        with mock.patch.object(SalesInvoiceAdditionalFields, 'submit_to_zatca') as submit:
+            result = zatca_sending.send_pending('_ZS-SIAF-OLD')
+        submit.assert_not_called()
+        self.assertEqual(result['skipped'], 'not_pending')
+
+    def test_the_runs_skip_a_superseded_draft(self):
+        from ksa_compliance.background_jobs import build_query
+
+        _siaf('_ZS-SIAF-OLD', '_ZS-INV-1', 'Resend', latest=0)
+        names = [row.name for row in build_query(None, 1000).run(as_dict=True)]
+        self.assertIn('_ZS-SIAF-1', names)
+        self.assertNotIn('_ZS-SIAF-OLD', names)
+
+    def test_fix_rejection_takes_only_a_submitted_rejected_document(self):
+        settings = frappe._dict(sync_with_zatca='Batches')
+        new_doc = mock.MagicMock(invoice_type_transaction='0200000')
+        new_doc.name = '_ZS-SIAF-NEW'
+        with (
+            mock.patch.object(siaf_module.ZATCABusinessSettings, 'for_invoice', return_value=settings),
+            mock.patch.object(SalesInvoiceAdditionalFields, 'create_for_invoice', return_value=new_doc) as create,
+        ):
+            for status, docstatus in (('Ready For Batch', 0), ('Resend', 0), ('Accepted', 1), ('Duplicate', 1)):
+                frappe.db.set_value(SIAF, '_ZS-SIAF-1', {'integration_status': status, 'docstatus': docstatus})
+                with self.assertRaises(frappe.ValidationError, msg=status):
+                    siaf_module.fix_rejection('_ZS-SIAF-1')
+            create.assert_not_called()
+            frappe.db.set_value(SIAF, '_ZS-SIAF-1', {'integration_status': 'Rejected', 'docstatus': 1})
+            siaf_module.fix_rejection('_ZS-SIAF-1')
+        create.assert_called_once()
+
     def test_a_duplicate_says_zatca_already_has_it(self):
         with mock.patch.object(
             SalesInvoiceAdditionalFields, 'submit_to_zatca', autospec=True, side_effect=self._reply('Duplicate', 1)

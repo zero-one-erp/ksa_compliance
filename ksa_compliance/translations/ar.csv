@@ -462,3 +462,4 @@ Reporting Deadline Alert Sent,أُرسل تنبيه مهلة الإبلاغ
 Set once the alert before the 24 hour reporting limit was sent,يُضبط عند إرسال التنبيه قبل انتهاء مهلة الإبلاغ البالغة 24 ساعة
 "ZATCA answered ({0}), but saving its answer failed; it will not be sent again",ردّت زاتكا ({0})، لكن تعذّر حفظ ردّها؛ لن تُرسل مرة أخرى
 ZATCA already has this invoice (Duplicate); there is nothing more to send,لدى زاتكا هذه الفاتورة من قبل (تكرار)؛ لا حاجة لإرسالها مرة أخرى
+"Only a submitted, rejected Sales Invoice Additional Fields can be fixed; this one is $status",لا يُصحَّح إلا مستند حقول فاتورة إضافية مُعتمد ومرفوض؛ وحالة هذا المستند: $status

@@ -695,6 +695,16 @@ def fix_rejection(id: str):
             )
         )
 
+    # Only a submitted, rejected document is fixed: on a pending one, a new document would leave the old draft to be
+    # reported too (the Desk button shows only for Rejected; this is the server's own check)
+    if siaf.docstatus != 1 or siaf.integration_status != 'Rejected':
+        fthrow(
+            ft(
+                'Only a submitted, rejected Sales Invoice Additional Fields can be fixed; this one is $status',
+                status=_(siaf.integration_status or 'Draft'),
+            )
+        )
+
     settings = ZATCABusinessSettings.for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
     if not settings:
         fthrow(ft('Missing ZATCA business settings for sales invoice: $invoice', invoice=siaf.sales_invoice))

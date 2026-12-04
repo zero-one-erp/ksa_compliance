@@ -76,8 +76,12 @@ def send_pending(siaf_name: str) -> dict:
             return _send_result(siaf_name, status, _('A send of this invoice is already in progress'), 'in_progress')
 
         # A locking read sees the latest committed row whatever this transaction read before.
-        row = frappe.db.get_value(SIAF, siaf_name, ['docstatus', 'integration_status'], as_dict=True, for_update=True)
-        if not row or row.docstatus != 0 or row.integration_status not in rules.PENDING_STATUSES:
+        row = frappe.db.get_value(
+            SIAF, siaf_name, ['docstatus', 'integration_status', 'is_latest'], as_dict=True, for_update=True
+        )
+        # A superseded draft (a newer additional fields document of the same invoice exists) is never sent: the newer
+        # one carries the invoice, with its own UUID, counter and hash
+        if not row or row.docstatus != 0 or not row.is_latest or row.integration_status not in rules.PENDING_STATUSES:
             # Nothing written yet: end the transaction so the row lock does not outlive the send lock
             frappe.db.rollback()
             return _send_result(
