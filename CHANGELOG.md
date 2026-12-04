@@ -8,6 +8,10 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+## ZerOne 0.61.14 — 2026-12-04
+
+ZATCA sending (#4) and its resend on a refused certificate (#10) on the 0.61.13 fork, for the 4 Dec release. Existing upstream tags are preserved.
+
 * Standard (B2B) invoices are cleared with ZATCA on submission whatever `Sync with ZATCA` says.
 * `Sync with ZATCA` gains `At a set time` (daily, at `Sending Time`) and `Every 24 hours` for simplified invoices;
   `Batches` keeps its hourly behaviour. Under the new modes the hourly job still retries failed sends and sends any
