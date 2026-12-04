@@ -90,6 +90,8 @@ def send_pending(siaf_name: str) -> dict:
             # Locking read again: a plain read in this transaction could return the row as it was before another
             # worker's send, and saving that stale copy would fail after ZATCA had answered, losing its answer.
             doc = cast(SalesInvoiceAdditionalFields, frappe.get_doc(SIAF, siaf_name, for_update=True))
+            # Commit ZATCA's answer as soon as it comes, before the document is saved and submitted (see the except)
+            doc.flags.commit_zatca_answer = True
             logger.info(f'Submitting {siaf_name}')
             result = doc.submit_to_zatca()
             message = result.ok_value if is_ok(result) else result.err_value
@@ -99,6 +101,13 @@ def send_pending(siaf_name: str) -> dict:
             frappe.db.rollback()
             logger.error(f'Error sending {siaf_name} to ZATCA', exc_info=True)
             status = frappe.db.get_value(SIAF, siaf_name, 'integration_status')
+            if rules.send_outcome(status) != 'retrying':
+                # ZATCA answered and its answer was committed; only saving or submitting the document failed. The
+                # stored status is final, so no run sends it again.
+                message = _('ZATCA answered ({0}), but saving its answer failed; it will not be sent again').format(
+                    _(status)
+                )
+                return _send_result(siaf_name, status, message, None)
             return _send_result(siaf_name, status, _('Sending failed; it will be tried again'), None)
 
         status = frappe.db.get_value(SIAF, siaf_name, 'integration_status')

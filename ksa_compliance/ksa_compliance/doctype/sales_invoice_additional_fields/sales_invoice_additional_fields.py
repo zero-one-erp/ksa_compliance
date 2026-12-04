@@ -340,6 +340,17 @@ class SalesInvoiceAdditionalFields(Document):
         integration_status = self._send_xml_via_api(
             signed_xml, self.invoice_hash, invoice_type, settings.fatoora_server_url, token, secret
         )
+        if self.flags.get('commit_zatca_answer'):
+            # ZATCA has answered: its answer (the status and the integration log inserted above) is committed now, so
+            # a failing save() or submit() below cannot roll it back and a later run cannot send the invoice again.
+            # Only the locked send path asks for this; the compliance checks run inside a transaction rolled back.
+            frappe.db.set_value(
+                self.doctype,
+                self.name,
+                {'integration_status': self.integration_status, 'last_attempt': self.last_attempt},
+                update_modified=False,
+            )
+            frappe.db.commit()
 
         # Regardless of what happened, save the side effects of the API call.
         # Background jobs run as the invoice submitter; they often lack Write/Submit

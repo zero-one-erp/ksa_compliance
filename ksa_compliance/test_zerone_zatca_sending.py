@@ -8,6 +8,7 @@ per test and rolls back to it once the commit/rollback mocks below are stopped."
 
 import contextlib
 import datetime
+import unittest
 from unittest import mock
 
 import frappe
@@ -842,3 +843,63 @@ class TestRealCompanyAndRecipientFilters(_SendingTestCase):
         sent = {c.args[0].invoice: c.args[1] for c in notify.call_args_list}
         self.assertIn(pe_user, sent['_ZS-PE-LATE'])
         self.assertNotIn(si_user, sent['_ZS-PE-LATE'])
+
+
+class TestZatcaAnswerIsKeptOnARealRollback(unittest.TestCase):
+    """The real commit and rollback (no mocks of either): ZATCA answers 200, then submitting the document fails. The
+    answer must stay stored, so no later run reports the invoice again. Its rows are committed and deleted again."""
+
+    INVOICE, ROW = '_ZS-REAL-INV', '_ZS-REAL-SIAF'
+
+    def setUp(self):
+        if not frappe.flags.in_test:
+            raise RuntimeError('Run these site tests through the Frappe test runner')
+        self.addCleanup(frappe.set_user, frappe.session.user)
+        frappe.set_user('Administrator')
+        self._clean()
+        self.addCleanup(self._clean)
+        _invoice(self.INVOICE, now_datetime())
+        _siaf(self.ROW, self.INVOICE, 'Ready For Batch')
+        frappe.db.set_value(
+            SIAF,
+            self.ROW,
+            {'invoice_xml': '<Invoice/>', 'uuid': '00000000-0000-4000-8000-000000000001', 'invoice_hash': 'aGFzaA=='},
+            update_modified=False,
+        )
+        frappe.db.commit()
+
+    def _clean(self):
+        frappe.db.rollback()
+        frappe.db.delete('ZATCA Integration Log', {'invoice_additional_fields_reference': self.ROW})
+        frappe.db.delete(SIAF, {'name': self.ROW})
+        frappe.db.delete('Sales Invoice', {'name': self.INVOICE})
+        frappe.db.commit()
+
+    def test_a_failing_submit_after_zatca_answered_keeps_the_answer(self):
+        settings = mock.MagicMock(production_security_token='token', fatoora_server_url='https://zatca.invalid/')
+        settings.get_password.return_value = 'secret'
+        answer = mock.MagicMock(raw_response='{"reportingStatus": "REPORTED"}', status='REPORTED')
+        with (
+            mock.patch.object(siaf_module.ZATCABusinessSettings, 'for_invoice', return_value=settings),
+            mock.patch.object(SalesInvoiceAdditionalFields, '_get_buyer_doc', return_value=None),
+            mock.patch.object(siaf_module, '_get_invoice_type', return_value='Simplified'),
+            mock.patch.object(siaf_module.api, 'report_invoice', return_value=(Ok(answer), 200)) as report,
+            mock.patch.object(
+                SalesInvoiceAdditionalFields, 'submit', side_effect=frappe.ValidationError('a hook refused')
+            ),
+        ):
+            first = zatca_sending.send_pending(self.ROW)
+            second = zatca_sending.send_pending(self.ROW)
+
+        self.assertEqual(report.call_count, 1)  # never reported twice
+        self.assertEqual((first['integration_status'], first['outcome']), ('Accepted', 'sent'))
+        self.assertEqual(second['skipped'], 'not_pending')
+        frappe.db.rollback()  # read what is committed
+        self.assertEqual(frappe.db.get_value(SIAF, self.ROW, 'integration_status'), 'Accepted')
+        self.assertTrue(frappe.db.get_value(SIAF, self.ROW, 'last_attempt'))
+        logs = frappe.get_all(
+            'ZATCA Integration Log',
+            filters={'invoice_additional_fields_reference': self.ROW},
+            fields=['status', 'zatca_http_status_code'],
+        )
+        self.assertEqual([(log.status, log.zatca_http_status_code) for log in logs], [('Accepted', 200)])

@@ -460,3 +460,4 @@ In the site's time zone,بالمنطقة الزمنية للموقع
 Last Scheduled Sending,آخر إرسال مجدول
 Reporting Deadline Alert Sent,أُرسل تنبيه مهلة الإبلاغ
 Set once the alert before the 24 hour reporting limit was sent,يُضبط عند إرسال التنبيه قبل انتهاء مهلة الإبلاغ البالغة 24 ساعة
+"ZATCA answered ({0}), but saving its answer failed; it will not be sent again",ردّت زاتكا ({0})، لكن تعذّر حفظ ردّها؛ لن تُرسل مرة أخرى
