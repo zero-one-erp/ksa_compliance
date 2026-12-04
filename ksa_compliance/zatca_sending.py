@@ -690,9 +690,7 @@ def dispatch_scheduled_sending() -> None:
             continue
 
         logger.info(f'Scheduled ZATCA sending is due for {s.name} ({s.sync_with_zatca})')
-        frappe.db.set_value('ZATCA Business Settings', s.name, 'last_scheduled_sync', now, update_modified=False)
-        frappe.db.commit()
-        frappe.enqueue(
+        job = frappe.enqueue(
             'ksa_compliance.background_jobs.sync_e_invoices',
             companies=[s.company],
             queue='long',
@@ -700,6 +698,14 @@ def dispatch_scheduled_sending() -> None:
             job_id=f'ksa_compliance:zatca_scheduled:{s.name}',
             deduplicate=True,
         )
+        if job is None:
+            # The previous run of this company is still queued or running (deduplicated). The run is not marked done,
+            # so the next check queues it again once that one ends; say so rather than lose the day's run silently.
+            logger.warning(f'Scheduled ZATCA sending for {s.name} not queued: its previous run has not ended')
+            continue
+        # Marked only once queued: a failing enqueue (Redis down) raises above and leaves the run due
+        frappe.db.set_value('ZATCA Business Settings', s.name, 'last_scheduled_sync', now, update_modified=False)
+        frappe.db.commit()
 
 
 # --------------------------------------------------------------------------------------------------------------------

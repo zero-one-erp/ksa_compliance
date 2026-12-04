@@ -227,6 +227,29 @@ class TestModeSelection(_SendingTestCase):
         self.assertTrue(all(c.kwargs['deduplicate'] for c in enqueue.call_args_list))
         self.assertEqual([c.args[1] for c in set_value.call_args_list], ['_ZS-S1', '_ZS-S3'])
 
+    def test_a_run_that_is_not_queued_stays_due_and_is_logged(self):
+        # enqueue answers None when the deduplicated job of the previous run is still queued or running
+        now = now_datetime()
+        settings = [
+            frappe._dict(
+                name='_ZS-S1',
+                company='A',
+                sync_with_zatca='Every 24 hours',
+                sync_time=None,
+                last_scheduled_sync=now - datetime.timedelta(hours=25),
+            )
+        ]
+        with (
+            mock.patch.object(zatca_sending.frappe, 'get_all', return_value=settings),
+            mock.patch.object(zatca_sending.frappe.db, 'set_value') as set_value,
+            mock.patch.object(zatca_sending.frappe, 'enqueue', return_value=None) as enqueue,
+            mock.patch.object(zatca_sending.logger, 'warning') as warning,
+        ):
+            zatca_sending.dispatch_scheduled_sending()
+        enqueue.assert_called_once()
+        set_value.assert_not_called()  # still due: the next check queues it once the previous run ends
+        self.assertIn('_ZS-S1', warning.call_args.args[0])
+
 
 class TestSendNow(_SendingTestCase):
     def setUp(self):
