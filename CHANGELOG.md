@@ -13,6 +13,14 @@ to a section with the version name.
   bench of the fleet image).
 * ZerOne's digits check (Western digits 0-9, owner D-20261128-2): `.github/workflows/standards-digits.yml` and the
   generated standards 1.3.8 package `.zerone/standards/` it runs (zerone_erpnext #305); the scan finds nothing.
+* A POS Invoice's document-level discount is reported with its reason and code, as a Sales Invoice's is (a POS Invoice
+  is reported itself; its shift's consolidated invoice is not). A document-level discount with no reason set is
+  reported as "Discount" (95), as an invoice line's is (BR-33).
+* The discount reasons are matched by their own names whatever the language: the list was built with `_()` when the
+  module was first imported, so under Arabic no stored reason matched and allowances lost their reason and code.
+* A discount reason ZATCA does not list (free text, a stale or foreign name) is reported as "Discount" (95) and logged
+  to the zatca log, on the document and on a line: an allowance is never sent without a reason and its code (BR-33,
+  BR-CO-21; BR-42, BR-CO-23).
 
 ## ZerOne 0.61.14 — 2026-12-04
 

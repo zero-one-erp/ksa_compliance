@@ -4,6 +4,8 @@ from typing import Literal, List
 import frappe
 from frappe import _
 
+from ksa_compliance import logger
+
 
 class InvoiceMode(Enum):
     Auto = 'Let the system decide (both)'
@@ -27,26 +29,29 @@ class InvoiceDiscountReason:
     code: int | None
 
 
+# The names are the values invoices store and the lookup matches, so they are never translated here: a list built
+# with _() at import took the language of whichever request or job imported the module first, and under Arabic no
+# stored name matched, so allowances went to ZATCA without their reason. Forms translate them for display.
 ZATCA_DISCOUNT_REASONS = [
-    InvoiceDiscountReason(_('Bonus for works ahead of schedule'), 41),
-    InvoiceDiscountReason(_('Other bonus'), 42),
-    InvoiceDiscountReason(_("Manufacturer's consumer discount"), 60),
-    InvoiceDiscountReason(_('Due to military status'), 62),
-    InvoiceDiscountReason(_('Due to work accident'), 63),
-    InvoiceDiscountReason(_('Special agreement'), 64),
-    InvoiceDiscountReason(_('Production error discount'), 65),
-    InvoiceDiscountReason(_('New outlet discount'), 66),
-    InvoiceDiscountReason(_('Sample discount'), 67),
-    InvoiceDiscountReason(_('End of range discount'), 68),
-    InvoiceDiscountReason(_('Incoterm discount'), 70),
-    InvoiceDiscountReason(_('Point of sales threshold allowance'), 71),
-    InvoiceDiscountReason(_('Material surcharge/deduction'), 88),
-    InvoiceDiscountReason(_('Discount'), 95),
-    InvoiceDiscountReason(_('Special rebate'), 100),
-    InvoiceDiscountReason(_('Fixed long term'), 102),
-    InvoiceDiscountReason(_('Temporary'), 103),
-    InvoiceDiscountReason(_('Standard'), 104),
-    InvoiceDiscountReason(_('Yearly turnover'), 105),
+    InvoiceDiscountReason('Bonus for works ahead of schedule', 41),
+    InvoiceDiscountReason('Other bonus', 42),
+    InvoiceDiscountReason("Manufacturer's consumer discount", 60),
+    InvoiceDiscountReason('Due to military status', 62),
+    InvoiceDiscountReason('Due to work accident', 63),
+    InvoiceDiscountReason('Special agreement', 64),
+    InvoiceDiscountReason('Production error discount', 65),
+    InvoiceDiscountReason('New outlet discount', 66),
+    InvoiceDiscountReason('Sample discount', 67),
+    InvoiceDiscountReason('End of range discount', 68),
+    InvoiceDiscountReason('Incoterm discount', 70),
+    InvoiceDiscountReason('Point of sales threshold allowance', 71),
+    InvoiceDiscountReason('Material surcharge/deduction', 88),
+    InvoiceDiscountReason('Discount', 95),
+    InvoiceDiscountReason('Special rebate', 100),
+    InvoiceDiscountReason('Fixed long term', 102),
+    InvoiceDiscountReason('Temporary', 103),
+    InvoiceDiscountReason('Standard', 104),
+    InvoiceDiscountReason('Yearly turnover', 105),
 ]
 
 
@@ -56,4 +61,26 @@ def get_zatca_invoice_discount_reason_list() -> List[str]:
 
 
 def get_zatca_discount_reason_by_name(name: str) -> InvoiceDiscountReason:
-    return next((v for v in ZATCA_DISCOUNT_REASONS if v.name == name), InvoiceDiscountReason(None, None))
+    found = next((v for v in ZATCA_DISCOUNT_REASONS if v.name == name), None)
+    if found is None and name:
+        # A name stored in the current language by a version that listed translated names.
+        found = next((v for v in ZATCA_DISCOUNT_REASONS if _(v.name) == name), None)
+    return found or InvoiceDiscountReason(None, None)
+
+
+# The reason ZATCA's list gives an allowance nobody named (UNCL 5189 code 95).
+DEFAULT_DISCOUNT_REASON = 'Discount'
+
+
+def get_zatca_discount_reason_for_allowance(name: str | None, reference: str = '') -> InvoiceDiscountReason:
+    """The reason an allowance is reported with: ``name`` when ZATCA lists it; otherwise "Discount" (95), and the
+    unknown value is logged. An allowance never goes without a reason and its code (BR-33, BR-CO-21; on a line
+    BR-42, BR-CO-23)."""
+    if not name:
+        return get_zatca_discount_reason_by_name(DEFAULT_DISCOUNT_REASON)
+    found = get_zatca_discount_reason_by_name(name)
+    if found.code is None:
+        where = reference or 'an invoice'
+        logger.warning(f'Unknown ZATCA discount reason {name!r} on {where}: reported as {DEFAULT_DISCOUNT_REASON}')
+        found = get_zatca_discount_reason_by_name(DEFAULT_DISCOUNT_REASON)
+    return found
