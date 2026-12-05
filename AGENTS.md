@@ -1,6 +1,6 @@
 # AGENTS.md: ksa_compliance
 
-<!-- BEGIN ZERONE-STANDARDS v=1.3.9 src=sha256:952f891332b24873ffeb4027f159e1575937e5c8e881f3325aaf927174225a8e body=sha256:3e730a3e209d5fa7782eada286062b46357df558b1c88f58ead9e273d0b140a2 -->
+<!-- BEGIN ZERONE-STANDARDS v=1.3.10 src=sha256:d13cc4336c8a80a0325efe3cd1cf0e52a66a189634d2c312b9f684059cc1d87b body=sha256:3e730a3e209d5fa7782eada286062b46357df558b1c88f58ead9e273d0b140a2 -->
 <!-- Generated for ksa_compliance from zero-one-erp/zerone_erpnext standards/ (sets: core, frappe-app). Do not edit between the markers: change standards/ and regenerate. Checked by .zerone/standards/zstd_check.py block. -->
 
 ## ZerOne shared rules (all repos)

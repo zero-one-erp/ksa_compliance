@@ -1,6 +1,6 @@
 {
   "agents_block_body_sha256": "3e730a3e209d5fa7782eada286062b46357df558b1c88f58ead9e273d0b140a2",
-  "claude_head_sha256": "b4eb0c63ca074d11cb73305eb81827be318f88f5e112de0c74e4d5f43a79a649",
+  "claude_head_sha256": "907332ba98378061b9cdd6831180f0a92a659e4b5bd6da5865f2f017a17a5881",
   "files": {
     ".github/pull_request_template.md": "8d3777a9cd08c1b7701469e4e6a233b17d99ca022a847913043e19e5cfc9d857",
     ".zerone/standards/ci/standards-digits.yml": "139f9824f32b5f3ecaf35002c361e51fa613c60ca02b04dd56707efd729f0f03",
@@ -37,8 +37,8 @@
     "core",
     "frappe-app"
   ],
-  "source_sha256": "952f891332b24873ffeb4027f159e1575937e5c8e881f3325aaf927174225a8e",
-  "standards_version": "1.3.9",
+  "source_sha256": "d13cc4336c8a80a0325efe3cd1cf0e52a66a189634d2c312b9f684059cc1d87b",
+  "standards_version": "1.3.10",
   "workflow_copies": {
     ".github/workflows/standards-digits.yml": ".zerone/standards/ci/standards-digits.yml",
     ".github/workflows/standards-pr-body.yml": ".zerone/standards/ci/standards-pr-body.yml",
