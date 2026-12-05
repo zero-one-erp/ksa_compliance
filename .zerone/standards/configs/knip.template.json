@@ -1,0 +1,14 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "frontend/src/main.{js,ts}"
+  ],
+  "project": [
+    "frontend/src/**/*.{js,ts,vue}"
+  ],
+  "ignore": [
+    "**/dist/**",
+    "**/generated/**"
+  ],
+  "ignoreDependencies": []
+}

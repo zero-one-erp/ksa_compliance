@@ -1,0 +1,50 @@
+# Template for a repo's .pre-commit-config.yaml (wave-2 rollout PRs adapt it per repo).
+# Hooks run the pinned tools from checks/tools.lock.json installed by checks/install-tools.sh
+# (export PATH=/srv/zerone/work/tools/standards/bin:$PATH). language: system = no hook-repo downloads at commit time.
+# Local hooks are a convenience: `git commit --no-verify` skips them, so CI repeats every blocking check.
+minimum_pre_commit_version: "4.0.0"
+default_stages: [pre-commit]
+repos:
+  - repo: local
+    hooks:
+      - id: zerone-standards-block
+        name: generated standards block intact, instruction files within budget
+        entry: python3 .zerone/standards/zstd_check.py block
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: zerone-suppressions
+        name: new suppressions carry a reason
+        entry: python3 .zerone/standards/zstd_check.py suppressions --staged
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: zerone-retired
+        name: no new references to retired layers
+        entry: python3 .zerone/standards/zstd_check.py retired --staged
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: gitleaks
+        name: gitleaks (staged changes)
+        entry: gitleaks git --staged --redact --no-banner --config .zerone/standards/configs/gitleaks.toml
+        language: system
+        pass_filenames: false
+      - id: ruff
+        name: ruff (changed files; existing debt is ratcheted in CI)
+        entry: ruff check --force-exclude
+        language: system
+        types: [python]
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        types: [shell]
+      - id: actionlint
+        name: actionlint
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
+      # UI repos add: stylelint with .zerone/standards/configs/stylelint.config.json on *.scss/*.css/*.vue.
+      # HOOK POINT (colour checkers): the repo's existing colour/token checker goes here unchanged until the
+      # delivered copy lands in wave 2 (OD1=A, OD2=B; decisions.md). Do not consolidate in a rollout PR.

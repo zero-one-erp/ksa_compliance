@@ -1,0 +1,79 @@
+{
+  "allow": {
+    "checker": [],
+    "converter_tests": [],
+    "converters": [],
+    "docs": [
+      "*.md"
+    ],
+    "tests": [
+      "tests/*",
+      "*/tests/*",
+      "test/*",
+      "*/test/*",
+      "*/__tests__/*",
+      "test_*.py",
+      "*/test_*.py",
+      "*_test.py",
+      "conftest.py",
+      "*/conftest.py",
+      "*.test.*",
+      "*.spec.*",
+      "e2e/*",
+      "*/e2e/*",
+      "cypress/*",
+      "*/cypress/*"
+    ]
+  },
+  "baseline": ".zerone/baselines/digits.json",
+  "decisions": [
+    "D-20261114-10",
+    "D-20261114-11",
+    "D-20261128-2"
+  ],
+  "doc": "zero-one-erp/zerone_erpnext standards/docs/digits.md; authored in standards/manifest.json \"digits\"",
+  "extensions": [
+    ".py",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".jsx",
+    ".tsx",
+    ".vue",
+    ".html",
+    ".htm",
+    ".jinja",
+    ".jinja2",
+    ".j2",
+    ".json",
+    ".po"
+  ],
+  "generated": [
+    ".zerone/*",
+    "node_modules/*",
+    "*/node_modules/*",
+    "dist/*",
+    "*/public/dist/*",
+    "*.min.js",
+    "*.min.mjs",
+    "package-lock.json",
+    "*/package-lock.json"
+  ],
+  "job": "digits",
+  "latin_markers": [
+    "latn",
+    "westernDigits",
+    "western_digits"
+  ],
+  "repo": "ksa_compliance",
+  "schema": "zerone.digits-policy/v1",
+  "shared_functions": [
+    "westernDigits",
+    "western_digits"
+  ],
+  "shared_modules": [
+    "zerone_theme.digits"
+  ],
+  "workflow": ".github/workflows/standards-digits.yml"
+}

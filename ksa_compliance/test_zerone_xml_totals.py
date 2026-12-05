@@ -44,6 +44,25 @@ class TestReconcileTaxTotal(TestCase):
 class TestRestaurantBillXml(ZeroneSiteTestCase):
     """The pilot restaurant's own bill, rendered as ksa_compliance renders it for ZATCA (unsigned, nothing sent)."""
 
+    @staticmethod
+    def saudi_company(token):
+        """The test's own Saudi SAR company: ERPNext's standard chart gives it its accounts and cost centre.
+
+        Created in the test's savepoint and rolled back with it. The site needs no provisioned Saudi company and no
+        other company's defaults: the local CI's per-app site has erpnext, payments and ksa_compliance only.
+        """
+        from erpnext.accounts.utils import get_fiscal_year
+
+        company = frappe.get_doc({'doctype': 'Company', 'company_name': token + ' Co',
+                                  'abbr': 'Z' + token[-6:].upper(), 'country': 'Saudi Arabia',
+                                  'default_currency': 'SAR', 'chart_of_accounts': 'Standard'}).insert(
+            ignore_permissions=True).name
+        today = frappe.utils.getdate()
+        if not get_fiscal_year(today, company=company, raise_on_missing=False):
+            frappe.get_doc({'doctype': 'Fiscal Year', 'year': token, 'year_start_date': today.replace(month=1, day=1),
+                            'year_end_date': today.replace(month=12, day=31)}).insert(ignore_permissions=True)
+        return company
+
     def xml_for(self, prices):
         from ksa_compliance.generate_xml import generate_xml_file
         from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields import (
@@ -51,11 +70,8 @@ class TestRestaurantBillXml(ZeroneSiteTestCase):
         )
         from ksa_compliance.output_models.e_invoice_output_model import Einvoice
 
-        # Use a provisioned Saudi company, but none of its customer, tax or price-list defaults.
-        company = frappe.db.get_value('Company', {'country': 'Saudi Arabia', 'default_currency': 'SAR'},
-                                       'name', order_by='creation asc')
-        self.assertTrue(company, 'Run on a test site with a provisioned Saudi SAR company')
         token = '_ZERONE-' + uuid.uuid4().hex[:12]
+        company = self.saudi_company(token)
         category = frappe.get_doc({'doctype': 'Tax Category', 'title': token,
                                    'custom_zatca_category': 'Standard rate'}).insert(ignore_permissions=True)
         parent = frappe.db.get_value('Account', {'company': company, 'root_type': 'Liability', 'is_group': 1},

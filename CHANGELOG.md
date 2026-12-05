@@ -8,6 +8,11 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+* ZerOne's required checks for zerone/main (ZR-2114): `.github/workflows/zerone.yml` with `pure` (the repo-root
+  `tests/`, no bench) and `site-tests` (the package's Frappe site tests, run by ZerOne's local CI on a throwaway
+  bench of the fleet image).
+* ZerOne's digits check (Western digits 0-9, owner D-20261128-2): `.github/workflows/standards-digits.yml` and the
+  generated standards 1.3.8 package `.zerone/standards/` it runs (zerone_erpnext #305); the scan finds nothing.
 * A POS Invoice's document-level discount is reported with its reason and code, as a Sales Invoice's is (a POS Invoice
   is reported itself; its shift's consolidated invoice is not). A document-level discount with no reason set is
   reported as "Discount" (95), as an invoice line's is (BR-33).

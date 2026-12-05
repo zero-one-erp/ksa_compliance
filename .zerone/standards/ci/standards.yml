@@ -1,0 +1,144 @@
+# Delivered as .zerone/standards/ci/standards.yml; a wave-2 rollout PR copies it byte-for-byte to
+# .github/workflows/standards.yml (the distributor has no Workflows permission and never writes workflows).
+# `zstd_check.py block` fails when the copy drifts from the delivered template. No per-repo edits: steps skip
+# themselves when the repo has no baseline for a tool. After adoption, add
+# {"workflow": ".github/workflows/standards.yml", "job": "standards"} to the repo's required_checks in the manifest.
+# Required job: no `edited` trigger and no cancel-in-progress (a cancelled or superseded run must never be the only
+# evidence for a head sha). The PR-description check lives in standards-pr-body.yml, which is not required.
+# Other repos' PRs (rule A's consumer links) are read with a short-lived token of the existing Standards GitHub App
+# (owner D-20261111-7), minted in the FIRST step, before any of this repo's code runs: Pull requests: read + Metadata:
+# read only, only for the contract repos in ZSTD_PR_REPOS; later steps get that token, never the key. Without the
+# App's id and key in this repo the job's own token is used: a link to another repo's PR then FAILS with that reason
+# (fail closed); `<repo>: no change (<file>)` needs no token. The App not installed on one of the repos fails the job.
+name: Standards
+
+# Pull requests only (owner D-20261111-26, CI waste cuts): a push to main repeated the PR run of the same tree.
+on:
+  pull_request: {}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  standards:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # every repo zerone_erpnext standards/contracts.json names (a test there keeps the two equal)
+      ZSTD_PR_REPOS: zerone_business,zerone_crm,zerone_dining,zerone_erpnext,zerone_platform,zerone_server,zerone_tenant,zerone_theme,zerone_website
+      HAS_APP_KEY: ${{ secrets.STANDARDS_APP_PRIVATE_KEY != '' && vars.STANDARDS_APP_ID != '' }}
+    steps:
+      - name: Read-only token for the contract repos' PRs (Standards App; before any code of this repo runs)
+        id: app
+        if: env.HAS_APP_KEY == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510  # v3.3.0, as zerone_erpnext's standards-distribute.yml
+        with:
+          app-id: ${{ vars.STANDARDS_APP_ID }}
+          private-key: ${{ secrets.STANDARDS_APP_PRIVATE_KEY }}
+          owner: zero-one-erp
+          repositories: ${{ env.ZSTD_PR_REPOS }}
+          permission-pull-requests: read
+          permission-metadata: read
+      - name: Token minted (else the App is not installed on one of the contract repos)
+        if: env.HAS_APP_KEY == 'true' && steps.app.outcome != 'success'
+        run: |
+          echo "::error::The Standards App could not mint a read token for $ZSTD_PR_REPOS: install the App on each of them (organisation settings, GitHub Apps, Repository access) or fix the App id/key"
+          exit 1
+      - name: No Standards App key here (links to other repos' PRs will fail)
+        if: env.HAS_APP_KEY != 'true'
+        run: echo "::warning::vars.STANDARDS_APP_ID / secrets.STANDARDS_APP_PRIVATE_KEY are not available to this run; a consumer link to another repo's PR cannot be verified and fails (fail closed)"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, the SHA zerone_erpnext's workflows use
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Generated standards block intact, instruction files within budget
+        run: python3 .zerone/standards/zstd_check.py block
+      - name: Generated files unchanged (skipped only for the standards App's own sync PR)
+        # Fail closed: the check runs unless ALL hold: head branch standards/sync, author is a Bot, and its login equals
+        # the repository/organisation variable STANDARDS_APP_BOT_LOGIN (expected "<app-slug>[bot]"). Unset variable = runs.
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
+          BOT_LOGIN: ${{ vars.STANDARDS_APP_BOT_LOGIN }}
+        run: |
+          if [ -n "$BOT_LOGIN" ] && [ "$HEAD_REF" = "standards/sync" ] && [ "$AUTHOR_TYPE" = "Bot" ] && [ "$AUTHOR_LOGIN" = "$BOT_LOGIN" ]; then
+            echo "standards sync PR opened by $AUTHOR_LOGIN: generated parts may change here"
+          else
+            python3 .zerone/standards/zstd_check.py generated-unchanged --base-ref "$BASE_SHA"
+          fi
+      - name: Baselines protected (not deleted, emptied, swapped or grown)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 .zerone/standards/zstd_check.py baselines --base-ref "$BASE_SHA"
+      - name: New suppressions carry a reason; no new references to retired layers
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          python3 .zerone/standards/zstd_check.py suppressions --base-ref "$BASE_SHA"
+          python3 .zerone/standards/zstd_check.py retired --base-ref "$BASE_SHA" --repo "$REPO_NAME"
+      - name: Contracts rule A (this repo's stable contract fixtures current; a changed fixture links each consumer repo's PR)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          # consumer links are verified on GitHub (zerone_erpnext standards/docs/contracts.md) with the App token above;
+          # without it the job's own token reads this repo's PRs only, and a link to another repo's PR fails
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          ZSTD_TOKEN_SOURCE: ${{ steps.app.outputs.token != '' && 'app' || 'job' }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 -c 'import json,os; e=json.load(open(os.environ["GITHUB_EVENT_PATH"])); open(os.environ["RUNNER_TEMP"]+"/pr-body.md","w").write((e.get("pull_request") or {}).get("body") or "")'
+            python3 .zerone/standards/zstd_check.py contracts --repo "$REPO_NAME" --base-ref "$BASE_SHA" --body-file "$RUNNER_TEMP/pr-body.md"
+          else
+            python3 .zerone/standards/zstd_check.py contracts --repo "$REPO_NAME"
+          fi
+      - name: Install pinned tools (user space, hash-locked)
+        run: bash .zerone/standards/install-tools.sh "$RUNNER_TEMP/zstd-tools" && echo "$RUNNER_TEMP/zstd-tools/bin" >> "$GITHUB_PATH"
+      - name: Ratchets (each runs when the repo has that baseline; deleting one is refused by the step above)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          Z=".zerone/standards/zstd_check.py"; B=".zerone/baselines"; T="$RUNNER_TEMP"
+          if [ -f "$B/contracts-surface.json" ]; then
+            python3 "$Z" surface --repo "$REPO_NAME" > "$T/surface.tsv"
+            python3 "$Z" ratchet --tool generic --input "$T/surface.tsv" --baseline "$B/contracts-surface.json" --base-ref "$BASE_SHA"
+          fi
+          if [ -f "$B/ruff.json" ]; then
+            ruff check --config .zerone/standards/configs/ruff.toml --output-format json --exit-zero . > "$T/ruff.json"
+            python3 "$Z" ratchet --tool ruff --input "$T/ruff.json" --baseline "$B/ruff.json" --base-ref "$BASE_SHA"
+          fi
+          if [ -f "$B/shellcheck.json" ]; then
+            git ls-files -z '*.sh' | xargs -0 -r shellcheck -f json1 > "$T/sc.json" || true
+            python3 "$Z" ratchet --tool shellcheck --input "$T/sc.json" --baseline "$B/shellcheck.json" --base-ref "$BASE_SHA"
+          fi
+          if [ -f "$B/semgrep.json" ]; then
+            semgrep scan --metrics=off --disable-version-check --quiet --config .zerone/standards/semgrep/frappe.yml --json -o "$T/semgrep.json" .
+            python3 "$Z" ratchet --tool semgrep --input "$T/semgrep.json" --baseline "$B/semgrep.json" --base-ref "$BASE_SHA"
+          fi
+          if [ -f "$B/stylelint.json" ]; then
+            stylelint --config .zerone/standards/configs/stylelint.config.json --config-basedir "$T/zstd-tools/node" \
+              -f json "**/*.{css,scss,vue}" > "$T/stylelint.json" 2>&1 || true
+            python3 "$Z" ratchet --tool stylelint --input "$T/stylelint.json" --baseline "$B/stylelint.json" --base-ref "$BASE_SHA"
+          fi
+          if [ -f "$B/gitleaks.json" ]; then
+            gitleaks dir . --redact --no-banner --exit-code 0 -f json -r "$T/gitleaks.json" --config .zerone/standards/configs/gitleaks.toml
+            python3 "$Z" ratchet --tool gitleaks --input "$T/gitleaks.json" --baseline "$B/gitleaks.json" --base-ref "$BASE_SHA"
+          fi
+      - name: Workflows lint
+        run: actionlint
+      # HOOK POINT (colour checkers): the repo's existing colour/token gate keeps running in its own workflow,
+      # unchanged, until the wave-2 consolidation lands (OD1=A generated copy of one checker, OD2=B; decisions.md).
+      - name: Advisory (never blocks)
+        continue-on-error: true
+        run: |
+          jscpd --config .zerone/standards/configs/jscpd.json . || true
+          vulture --min-confidence 80 . || true
