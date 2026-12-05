@@ -1,0 +1,8 @@
+# Shared gitleaks config (gitleaks 8.30.1): the default rule set.
+# Test vectors are handled per repo, not here: either an inline `gitleaks:allow` comment with a `reason:` (enforced by
+# zstd_check.py suppressions) or the repo's gitleaks ratchet baseline (.zerone/baselines/gitleaks.json).
+# gitleaks refuses an empty [[allowlists]] table, so none is declared.
+title = "zerone"
+
+[extend]
+useDefault = true
