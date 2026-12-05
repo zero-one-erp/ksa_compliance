@@ -11,6 +11,8 @@ to a section with the version name.
 * ZerOne's required checks for zerone/main (ZR-2114): `.github/workflows/zerone.yml` with `pure` (the repo-root
   `tests/`, no bench) and `site-tests` (the package's Frappe site tests, run by ZerOne's local CI on a throwaway
   bench of the fleet image).
+* ZerOne's digits check (Western digits 0-9, owner D-20261128-2): `.github/workflows/standards-digits.yml` and the
+  generated standards 1.3.8 package `.zerone/standards/` it runs (zerone_erpnext #305); the scan finds nothing.
 
 ## ZerOne 0.61.14 — 2026-12-04
 
