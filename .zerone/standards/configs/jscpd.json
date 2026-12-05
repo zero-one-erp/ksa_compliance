@@ -1,0 +1,15 @@
+{
+  "minTokens": 70,
+  "reporters": [
+    "console"
+  ],
+  "silent": true,
+  "ignore": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/generated/**",
+    "**/*.min.js",
+    "**/translations/**",
+    "**/fixtures/**"
+  ]
+}

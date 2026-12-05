@@ -1,0 +1,47 @@
+{
+  "agents_block_body_sha256": "3e730a3e209d5fa7782eada286062b46357df558b1c88f58ead9e273d0b140a2",
+  "claude_head_sha256": "7595ef2524e37671358c1daed25530fbbcc5b040f7aa60c23bef4543ef12bcb4",
+  "files": {
+    ".github/pull_request_template.md": "8d3777a9cd08c1b7701469e4e6a233b17d99ca022a847913043e19e5cfc9d857",
+    ".zerone/standards/ci/standards-digits.yml": "139f9824f32b5f3ecaf35002c361e51fa613c60ca02b04dd56707efd729f0f03",
+    ".zerone/standards/ci/standards-pr-body.yml": "d94c770c6f49ad3c77395660b2b7688880179e53446ac1b685498e0f249bf66d",
+    ".zerone/standards/ci/standards.yml": "44ae353d024c816eb04a73e8dc0be3c5a84c743e17d3a0cde576ad3c637be3ac",
+    ".zerone/standards/configs/gitleaks.toml": "8d1594538eee390cb9e72d9a4f707e19d2e2bb1de1b2c027ec0fe050d3719c43",
+    ".zerone/standards/configs/jscpd.json": "99dcd3aba46f94ceadccdc95b759a375de34725c1559c0e93337b41ac4e30ae7",
+    ".zerone/standards/configs/knip.template.json": "222db34e631c6308db714ab5507154045eb939b24fb3e2ed5eaf6f7beebb39a4",
+    ".zerone/standards/configs/ruff.toml": "501f6736d1f9b5dd9648cd8e31ea8d9102237f12b8ba24245b6fb8ebb910e78e",
+    ".zerone/standards/configs/stylelint.config.json": "8002d407dce0a13fe0a27d1c2594537a0015a6406521f788370eeab6c480ce7e",
+    ".zerone/standards/contracts.json": "18fe9620c47c516d4f9ac52a8536c89ed0e42dcbbfe72b5954d14037db886c89",
+    ".zerone/standards/digits.json": "386586f9f78c09938d87586b87309509be097f5a13157dfd001272e44dad7b6d",
+    ".zerone/standards/install-tools.sh": "bddb11d8f3062548186eb1e8823a4713e1912611014ea6b361ad8c3ddccfd26c",
+    ".zerone/standards/lock/package-lock.json": "563977cf26912c0c915dfb07a73834a6b862b486e56c9d97c39d0a439b4d0108",
+    ".zerone/standards/lock/package.json": "770a560e2aca723b778756a2b79d6d4ba338ea619f37b612b296038fc83cb6c0",
+    ".zerone/standards/lock/requirements.txt": "eac3ec14b62b379c38d87be7595a6a3d74aec44928a592d9c901498970d193c6",
+    ".zerone/standards/pre-commit-config.template.yaml": "7588ac7ab806257afd64e9f905e7ced370895d9cf56a713b366d4eea07d116af",
+    ".zerone/standards/retired-layers.json": "b34d2f56adec4d93c95a053ed23aa1b1c1b1b687d32f9abf83e866cf535f3faf",
+    ".zerone/standards/semgrep/frappe.yml": "7d4f4baa2a0217fdf2915b7a3074c845dd4b9177ebc690453b80551f77208a2c",
+    ".zerone/standards/tools.lock.json": "dbb50c04099dc3afc9428e85a75dae5fcb8fba18e86c2d7a45e1139615b64d7d",
+    ".zerone/standards/zstd_check.py": "d08f41842f96e063e94329a87c7d45af6d9c7a596c56eb1614907add935a538b"
+  },
+  "generator": "zero-one-erp/zerone_erpnext standards/tools/standards_gen.py",
+  "limits": {
+    "agents_chain_max_bytes": 30720,
+    "agents_md_budget_bytes": 24576,
+    "block_max_bytes": 9216,
+    "claude_md_repo_section_max_bytes": 4096,
+    "codex_project_doc_max_bytes": 32768
+  },
+  "repo": "ksa_compliance",
+  "schema": "zerone.standards-stamp/v1",
+  "sets": [
+    "core",
+    "frappe-app"
+  ],
+  "source_sha256": "78955c64cfc7b49e507242ada485d13a6c782b63a1c8724cecbd189f49964ee0",
+  "standards_version": "1.3.8",
+  "workflow_copies": {
+    ".github/workflows/standards-digits.yml": ".zerone/standards/ci/standards-digits.yml",
+    ".github/workflows/standards-pr-body.yml": ".zerone/standards/ci/standards-pr-body.yml",
+    ".github/workflows/standards.yml": ".zerone/standards/ci/standards.yml"
+  }
+}
