@@ -1273,7 +1273,10 @@ class TestPauseHoldsSendOnSubmit(_SendingTestCase):
         return enqueue.called
 
     def _fix_rejection(self, paused, transaction):
-        old = mock.MagicMock(precomputed_invoice=None, is_latest=1, sales_invoice='_ZS-HOLD')
+        # fix_rejection only fixes a submitted, rejected row (ebc185cb), so the stand-in is one
+        old = mock.MagicMock(
+            precomputed_invoice=None, is_latest=1, sales_invoice='_ZS-HOLD', docstatus=1, integration_status='Rejected'
+        )
         old.invoice_doctype = 'Sales Invoice'
         with (
             mock.patch.object(siaf_module.frappe, 'has_permission', return_value=True),
