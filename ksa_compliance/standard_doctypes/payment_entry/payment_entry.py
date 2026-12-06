@@ -1,5 +1,6 @@
 import frappe
 from frappe import _
+from frappe.utils import cint
 
 from ksa_compliance.ksa_compliance.doctype.zatca_business_settings.zatca_business_settings import ZATCABusinessSettings
 from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields.sales_invoice_additional_fields import (
@@ -64,7 +65,7 @@ def create_prepayment_invoice_additional_fields_doctype(self: PaymentEntry, meth
     # As for sales invoices: a standard (B2B) prepayment is cleared at once whatever the mode, a simplified one follows
     # the mode; either way through the one locked send path
     is_standard = is_standard_transaction(prepayment_additional_fields_doc.invoice_type_transaction)
-    if send_on_submit(settings.sync_with_zatca, is_standard):
+    if send_on_submit(settings.sync_with_zatca, is_standard, paused=bool(cint(settings.sending_paused))):
         # We're running in the context of invoice submission (on_submit hook). We only want to run our ZATCA logic if
         # the invoice submits successfully after on_submit is run successfully from all apps.
         frappe.utils.background_jobs.enqueue(
