@@ -1,0 +1,30 @@
+# Delivered as .zerone/standards/ci/standards-pr-body.yml; copied byte-for-byte to
+# .github/workflows/standards-pr-body.yml by a wave-2 rollout PR. NOT a required check: body edits re-run it
+# (`edited`), and cancelling superseded runs is harmless here because nothing reads it as merge evidence.
+name: Standards PR body
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standards-pr-body-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-body:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - name: PR description has the mandatory sections and no AI attribution
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          python3 .zerone/standards/zstd_check.py pr-body --file "$RUNNER_TEMP/pr-body.md"

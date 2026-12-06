@@ -1,0 +1,13 @@
+# Shared ruff baseline config (ruff 0.17.2, checks/tools.lock.json). A repo extends it:
+#   [tool.ruff] extend = ".zerone/standards/configs/ruff.toml"   (wave 2 delivers configs next to the checker)
+# Existing findings are ratcheted (zstd_check.py ratchet --tool ruff), never mass-fixed in a rollout PR.
+target-version = "py312"   # host python; the Frappe 16 image runs 3.14, which accepts py312 code
+line-length = 120
+
+[lint]
+select = ["E4", "E7", "E9", "F", "B", "S608"]   # ruff defaults + bugbear + SQL built from strings
+ignore = ["E501"]                               # formatting, not correctness
+
+[lint.per-file-ignores]
+"**/patches/**" = ["F401"]       # patch modules are loaded by dotted path from patches.txt
+"**/test_*.py" = ["S608"]

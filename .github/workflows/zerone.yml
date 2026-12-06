@@ -1,0 +1,40 @@
+name: ZerOne CI
+
+# ZerOne's required checks for this fork's ZerOne branch, zerone/main (ZR-2114). The fork's pull requests are
+# merged by the server's reviewed merge tool, which refuses a repository with no required checks, and the checks run
+# in ZerOne's local CI on the server (zerone_server ops/ci/README.md), not on GitHub Actions (owner D-20261112-3).
+# The upstream workflows beside this one (tests.yml, linters.yml) are upstream's and are not required checks here:
+# tests.yml needs services and a bench GitHub would build, which the local CI does not run.
+#   pure:       the repository-root tests/ (no Frappe, no site, the standard library only).
+#   site-tests: the name of the required check for the package's Frappe site tests (every test_*.py of the
+#               ksa_compliance package), which the local CI runs on a throwaway bench of the fleet image with
+#               this commit's code; its step is not run there, and it fails anywhere no bench exists.
+# No secret is used and the trigger is `pull_request`, not `pull_request_target`. The one action is pinned to a
+# full commit SHA, as in the other ZerOne repositories.
+on:
+  pull_request:
+    branches:
+      - zerone/main
+
+permissions:
+  contents: read
+
+jobs:
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - name: Pure tests (tests/, no bench)
+        run: python3 -B -m unittest discover -s tests -v
+
+  site-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Site tests run on a throwaway bench (ZerOne local CI only)
+        run: |
+          echo "::error::the site tests need a Frappe bench: they run in ZerOne's local CI (zerone_server ops/ci/README.md, site tests)"
+          exit 1

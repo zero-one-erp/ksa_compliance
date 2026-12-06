@@ -1,0 +1,31 @@
+{
+  "_comment": "Shared targeted stylelint rules (stylelint 17.16.0 + stylelint-use-logical 2.1.3 + postcss-scss 4.0.9). Colour-literal and token rules are NOT here: the existing colour checkers stay authoritative until the wave-2 consolidation (OD1=A, OD2=B). border-*-radius corner longhands are allowed because zerone_theme build.mjs allows them today; DC18 (owner 9 Nov): only narrow, documented and tested vendor/generated exceptions; this allowance must be documented and tested in wave 2 or removed.",
+  "customSyntax": "postcss-scss",
+  "plugins": [
+    "stylelint-use-logical"
+  ],
+  "ignoreFiles": [
+    "**/dist/**",
+    "**/generated/**",
+    "**/node_modules/**"
+  ],
+  "rules": {
+    "csstools/use-logical": [
+      "always",
+      {
+        "except": [
+          "border-top-left-radius",
+          "border-top-right-radius",
+          "border-bottom-left-radius",
+          "border-bottom-right-radius"
+        ]
+      }
+    ],
+    "declaration-no-important": [
+      true,
+      {
+        "severity": "warning"
+      }
+    ]
+  }
+}

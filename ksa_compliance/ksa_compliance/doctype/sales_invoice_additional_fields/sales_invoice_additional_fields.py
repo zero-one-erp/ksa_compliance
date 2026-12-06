@@ -29,6 +29,7 @@ from ksa_compliance import SALES_INVOICE_CODE, DEBIT_NOTE_CODE, CREDIT_NOTE_CODE
 from ksa_compliance import logger
 from ksa_compliance import zatca_api as api
 from ksa_compliance import zatca_cli as cli
+from ksa_compliance import zatca_sending_rules
 from ksa_compliance.generate_xml import generate_xml_file
 from ksa_compliance.invoice import InvoiceMode, InvoiceType
 from ksa_compliance.ksa_compliance.doctype.zatca_business_settings.zatca_business_settings import ZATCABusinessSettings
@@ -357,12 +358,13 @@ class SalesInvoiceAdditionalFields(Document):
         # on this DocType while still being allowed to post Sales Invoice.
         self.save(ignore_permissions=True)
 
-        # Resend means we keep ourselves as draft to be picked up by the next run of the background job
+        # Resend means we keep ourselves as draft to be picked up by the next run of the background job. A refused
+        # certificate or secret (401/403) is logged under its own title: it needs an admin, not just time.
         if integration_status == 'Resend':
-            frappe.log_error(
-                title='ZATCA Resend Error',
-                message=f"Sending invoice {self.sales_invoice} through {self.name} failed with 'Resend' status.",
+            title, message = zatca_sending_rules.resend_log(
+                self.flags.get('zatca_http_status_code'), self.sales_invoice, self.name
             )
+            frappe.log_error(title=title, message=message)
         else:
             # Any case other than resend is submitted
             self.allow_submit = 1
@@ -535,6 +537,8 @@ class SalesInvoiceAdditionalFields(Document):
         )
         self.integration_status = integration_status
         self.last_attempt = now_datetime()
+        # Kept for the caller: a Resend after 401/403 (refused certificate or secret) is reported apart
+        self.flags.zatca_http_status_code = status_code
         return integration_status
 
     def _compute_sum_of_charges(self, taxes: list) -> float:
@@ -723,29 +727,9 @@ def fix_rejection(id: str):
 
 
 def _get_integration_status(code: int) -> ZatcaIntegrationStatus:
-    status_map = cast(
-        dict[int, ZatcaIntegrationStatus],
-        {
-            200: 'Accepted',
-            202: 'Accepted with warnings',
-            208: 'Duplicate',
-            303: 'Clearance switched off',
-            401: 'Rejected',
-            400: 'Rejected',
-            409: 'Duplicate',
-            413: 'Resend',
-            429: 'Resend',
-            500: 'Resend',
-            503: 'Resend',
-            504: 'Resend',
-        },
-    )
-    if code and code in status_map:
-        return status_map[code]
-    elif code and 200 <= code < 300:
-        return 'Accepted'
-    else:
-        return 'Resend'
+    # The map lives with the sending rules so it can be tested off a site: 401/403 (a refused certificate or secret)
+    # are Resend, not Rejected (ZR-468); 400 stays Rejected
+    return cast(ZatcaIntegrationStatus, zatca_sending_rules.integration_status_for(code))
 
 
 def _submit_additional_fields(doc: SalesInvoiceAdditionalFields):

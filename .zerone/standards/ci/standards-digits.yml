@@ -1,0 +1,31 @@
+# Delivered as .zerone/standards/ci/standards-digits.yml; the repo's adoption PR copies it byte-for-byte to
+# .github/workflows/standards-digits.yml (the distributor has no Workflows permission and never writes workflows).
+# `zstd_check.py block` fails when the copy drifts from the delivered template. No per-repo edits.
+# REQUIRED in every repo (owner D-20261128-2; zerone_erpnext standards/manifest.json "digits" adds
+# {"workflow": ".github/workflows/standards-digits.yml", "job": "digits"} to every repo's required checks):
+# Western digits 0-9 only. What is scanned and the one allowlist come from the generated
+# .zerone/standards/digits.json; today's cases are .zerone/baselines/digits.json, which may only shrink.
+# Stdlib Python only: no token, no network, no installs. Required job: no `edited` trigger, no path filter, no `if:`,
+# no cancel-in-progress (a cancelled or superseded run must never be the evidence for a head sha).
+name: Standards digits
+
+# Pull requests only (owner D-20261111-26, CI waste cuts).
+on:
+  pull_request: {}
+
+permissions:
+  contents: read
+
+jobs:
+  digits:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, the SHA zerone_erpnext's workflows use
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Western digits 0-9 only (D-20261128-2); today's cases are a baseline that may only shrink
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -B .zerone/standards/zstd_check.py digits --base-ref "$BASE_SHA"

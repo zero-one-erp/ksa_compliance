@@ -1,0 +1,6 @@
+{
+  "contracts": [],
+  "doc": "zero-one-erp/zerone_erpnext standards/docs/contracts.md; map: standards/system-map.md",
+  "repo": "ksa_compliance",
+  "schema": "zerone.contracts/v1"
+}

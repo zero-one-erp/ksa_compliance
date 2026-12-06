@@ -1,0 +1,26 @@
+# Structural rules for Frappe apps (semgrep 1.181.1, run with --metrics=off). Executed 9 Nov on zerone_business.
+# A justified hit is suppressed inline with: # nosemgrep: <rule-id> reason: <why>
+rules:
+  - id: zerone-sql-built-from-strings
+    languages: [python]
+    severity: ERROR
+    message: SQL built from a string (f-string / format / %); pass values as parameters to frappe.db.sql
+    pattern-either:
+      - pattern: frappe.db.sql(f"...", ...)
+      - pattern: frappe.db.sql("..." % $X, ...)
+      - pattern: frappe.db.sql("...".format(...), ...)
+      - pattern: frappe.db.sql(f"...")
+      - pattern: frappe.db.sql("..." % $X)
+      - pattern: frappe.db.sql("...".format(...))
+  - id: zerone-ignore-permissions
+    languages: [python]
+    severity: WARNING
+    message: ignore_permissions bypasses Frappe permission checks; needs a reason (ratcheted)
+    pattern-either:
+      - pattern: $F(..., ignore_permissions=True, ...)
+      - pattern: $X.flags.ignore_permissions = True
+  - id: zerone-desk-app-path
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Frappe v16 desk paths are /desk/..., not /app/... (retired-layers inventory R9)
+    pattern-regex: '["''`]/app/[a-z]'
