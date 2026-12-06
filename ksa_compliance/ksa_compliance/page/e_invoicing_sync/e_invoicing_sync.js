@@ -39,6 +39,7 @@ function sync_invoices(batch_date) {
     }, 3);
     frappe.call({
         method: "ksa_compliance.background_jobs.add_batch_to_background_queue",
+        type: "POST",
         args: {
             "check_date": batch_date
         },
