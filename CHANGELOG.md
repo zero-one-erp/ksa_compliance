@@ -8,6 +8,24 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+* ZerOne's required checks for zerone/main (ZR-2114): `.github/workflows/zerone.yml` with `pure` (the repo-root
+  `tests/`, no bench) and `site-tests` (the package's Frappe site tests, run by ZerOne's local CI on a throwaway
+  bench of the fleet image).
+* ZerOne's digits check (Western digits 0-9, owner D-20261128-2): `.github/workflows/standards-digits.yml` and the
+  generated standards 1.3.8 package `.zerone/standards/` it runs (zerone_erpnext #305); the scan finds nothing.
+* A POS Invoice's document-level discount is reported with its reason and code, as a Sales Invoice's is (a POS Invoice
+  is reported itself; its shift's consolidated invoice is not). A document-level discount with no reason set is
+  reported as "Discount" (95), as an invoice line's is (BR-33).
+* The discount reasons are matched by their own names whatever the language: the list was built with `_()` when the
+  module was first imported, so under Arabic no stored reason matched and allowances lost their reason and code.
+* A discount reason ZATCA does not list (free text, a stale or foreign name) is reported as "Discount" (95) and logged
+  to the zatca log, on the document and on a line: an allowance is never sent without a reason and its code (BR-33,
+  BR-CO-21; BR-42, BR-CO-23).
+
+## ZerOne 0.61.14 — 2026-12-04
+
+ZATCA sending (#4) and its resend on a refused certificate (#10) on the 0.61.13 fork, for the 4 Dec release. Existing upstream tags are preserved.
+
 * Standard (B2B) invoices are cleared with ZATCA on submission whatever `Sync with ZATCA` says.
 * `Sync with ZATCA` gains `At a set time` (daily, at `Sending Time`) and `Every 24 hours` for simplified invoices;
   `Batches` keeps its hourly behaviour. Under the new modes the hourly job still retries failed sends and sends any
