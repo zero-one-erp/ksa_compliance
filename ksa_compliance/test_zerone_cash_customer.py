@@ -91,6 +91,18 @@ class TestWithoutZeroneBusiness(ZeroneSiteTestCase):
     def test_no_field_means_no_cash_customer(self):
         settings = frappe._dict(company='ZR868 Company', invoice_mode=InvoiceMode.Standard)
         walk_in = frappe._dict(name=WALK_IN)
-        with _company_meta(lambda name, real: name != FIELD and real.has_field(name)):
+        get_value = frappe.db.get_value
+
+        def value(doctype, name=None, fieldname='name', *args, **kwargs):
+            # Were the mark read despite the missing field, it would name the walk-in customer: only the meta's
+            # answer may keep the rule from firing, on a site with or without the column.
+            if (doctype, name, fieldname) == ('Company', settings.company, FIELD):
+                return WALK_IN
+            return get_value(doctype, name, fieldname, *args, **kwargs)
+
+        with (
+            _company_meta(lambda name, real: name != FIELD and real.has_field(name)),
+            mock.patch.object(frappe.db, 'get_value', value),
+        ):
             self.assertFalse(is_zerone_cash_customer(settings, walk_in))
             self.assertEqual(_get_invoice_type(settings, walk_in), 'Standard')
