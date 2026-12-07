@@ -8,6 +8,13 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+* Every table ksa_compliance defines changes only through its document (ZR-2187): `hooks.py` lists Additional Buyer
+  IDs (the Customer's `custom_additional_ids`), Additional Seller IDs (Branch, ZATCA Business Settings, the additional
+  fields) and ZATCA Return Against Reference (Sales Invoice) in `zerone_rows_through_parent`, which zerone_tenant's
+  fleet-wide row guard reads: a row written on its own through REST, `frappe.client.save` or a bulk delete is
+  refused, for everyone; the document's own save and frappe.client's insert, delete and set_value of a row are
+  unchanged. Until a zerone_tenant with the declared tables (zerone_tenant #156) is pinned, the list does nothing.
+
 ## ZerOne 0.61.15 — 2026-12-07
 
 For the 7 Dec backlog deploy: the POS Invoice's whole-bill discount reason (owner D-20261202-3, question 5 B), the cash

@@ -265,3 +265,17 @@ scheduler_events = {
 # Auto generate type annotations for doctypes
 # Reference: https://github.com/frappe/frappe/pull/21776
 export_python_type_annotations = True
+
+# Every table ksa_compliance defines changes only through its document (ZR-2187, ZerOne): the buyer's IDs on a Customer
+# (custom_additional_ids: the CR zerone_business checks, the IDs ZATCA's XML and the print read), the seller's IDs on a
+# Branch and on ZATCA Business Settings, the additional fields' buyer IDs and a return's references on a Sales Invoice.
+# Their rules live in the document's validate and doc events, which a row written on its own (REST on the child DocType,
+# frappe.client.save, bulk delete) skipped. zerone_tenant's fleet-wide row guard (child_rows.py) refuses any standalone
+# write of a table listed here, whatever its document's docstatus; the document's own save, frappe.client's insert,
+# delete and set_value of a row (through the document) and frappe.db.set_value are untouched. Without zerone_tenant the
+# list does nothing. tests/test_zerone_rows_through_parent.py fails when a new table is not listed.
+zerone_rows_through_parent = [
+    'Additional Buyer IDs',
+    'Additional Seller IDs',
+    'ZATCA Return Against Reference',
+]
