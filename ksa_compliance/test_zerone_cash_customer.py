@@ -55,10 +55,10 @@ class TestZeroneCashCustomer(ZeroneSiteTestCase):
         """The Company has the field and this company's mark is WALK_IN; every other read goes to the site."""
         get_value = frappe.db.get_value
 
-        def value(doctype, name=None, fieldname='name', *args, **kwargs):
-            if (doctype, name, fieldname) == ('Company', self.company, FIELD):
+        def value(doctype, filters=None, fieldname='name', *args, **kwargs):
+            if (doctype, filters, fieldname) == ('Company', self.company, FIELD):
                 return WALK_IN
-            return get_value(doctype, name, fieldname, *args, **kwargs)
+            return get_value(doctype, filters, fieldname, *args, **kwargs)
 
         patches = (
             _company_meta(lambda name, real: name == FIELD or real.has_field(name)),
@@ -93,12 +93,12 @@ class TestWithoutZeroneBusiness(ZeroneSiteTestCase):
         walk_in = frappe._dict(name=WALK_IN)
         get_value = frappe.db.get_value
 
-        def value(doctype, name=None, fieldname='name', *args, **kwargs):
+        def value(doctype, filters=None, fieldname='name', *args, **kwargs):
             # Were the mark read despite the missing field, it would name the walk-in customer: only the meta's
             # answer may keep the rule from firing, on a site with or without the column.
-            if (doctype, name, fieldname) == ('Company', settings.company, FIELD):
+            if (doctype, filters, fieldname) == ('Company', settings.company, FIELD):
                 return WALK_IN
-            return get_value(doctype, name, fieldname, *args, **kwargs)
+            return get_value(doctype, filters, fieldname, *args, **kwargs)
 
         with (
             _company_meta(lambda name, real: name != FIELD and real.has_field(name)),
