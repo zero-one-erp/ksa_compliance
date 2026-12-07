@@ -66,6 +66,16 @@ class TestRowsThroughParent(unittest.TestCase):
         self.assertEqual(tables, ['Additional Buyer IDs', 'Additional Seller IDs', 'ZATCA Return Against Reference'])
         self.assertEqual(sorted(self.hooks.get(HOOK, [])), tables)
 
+    def test_every_declared_name_is_this_apps_own_table(self):
+        # zerone_tenant ignores a name an app does not own (a child DocType of another app's module): each declared
+        # name is a table DocType this package defines, in one of its modules (modules.txt).
+        modules = {line.strip() for line in (PACKAGE / 'modules.txt').read_text('utf-8').splitlines() if line.strip()}
+        for name in self.hooks.get(HOOK, []):
+            with self.subTest(name=name):
+                self.assertIn(name, self.doctypes)
+                self.assertTrue(self.doctypes[name].get('istable'))
+                self.assertIn(self.doctypes[name].get('module'), modules)
+
     def test_the_declaration_is_a_plain_list_of_names_each_once(self):
         declared = self.hooks.get(HOOK)
         self.assertIsInstance(declared, list)
