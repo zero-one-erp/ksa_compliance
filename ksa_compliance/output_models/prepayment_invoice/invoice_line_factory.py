@@ -8,7 +8,7 @@ from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
 from erpnext.accounts.doctype.sales_invoice_payment.sales_invoice_payment import SalesInvoicePayment
 
-from ksa_compliance import PREPAYMENT_INVOICE_CODE
+from ksa_compliance import PREPAYMENT_INVOICE_CODE, zatca_clock
 from typing import cast
 
 
@@ -28,6 +28,10 @@ def _create_invoice_line(advance: SalesInvoicePayment, doc: SalesInvoice) -> Inv
     tax_category = map_tax_category(tax_category_id=tax_category_id)
     taxable_amount = abs(advance.allocated_amount) / (1 + (tax_percent / 100))
     tax_amount = abs(advance.allocated_amount) - taxable_amount
+    # The prepayment's own IssueDate/IssueTime as its XML carried them: Saudi time (zatca_clock, D-20261208-1).
+    issue_date, issue_time = zatca_clock.issue_date_time(
+        ref_doc.posting_date, ref_doc.custom_posting_time, zatca_clock.site_zone()
+    )
     return InvoiceLine(
         idx=advance.idx
         + len(
@@ -39,8 +43,8 @@ def _create_invoice_line(advance: SalesInvoicePayment, doc: SalesInvoice) -> Inv
         document_reference=DocumentReference(
             id=advance.reference_name,
             document_type_code=PREPAYMENT_INVOICE_CODE,
-            issue_date=ref_doc.posting_date.strftime('%Y-%m-%d'),
-            issue_time=_format_time(ref_doc.custom_posting_time),
+            issue_date=issue_date,
+            issue_time=issue_time,
         ),
         tax_total=TaxTotal(
             tax_amount=0.0,
