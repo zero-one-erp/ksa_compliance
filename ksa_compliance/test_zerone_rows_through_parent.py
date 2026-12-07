@@ -151,12 +151,19 @@ class TestStandaloneWriteRefused(CustomerWithIds):
     def test_a_stored_buyer_id_is_neither_saved_nor_deleted_on_its_own(self):
         from frappe.client import save
 
-        row = frappe.get_doc(IDS, self.customer.get(FIELD)[0].name)
-        row.value = 'changed'
+        name = self.customer.get(FIELD)[0].name
+
+        def changed():
+            # A fresh row for each door: a refused save has already stamped `modified` in memory, which Frappe's
+            # check_if_latest would refuse on the next door with a TimestampMismatchError, not the guard's words.
+            row = frappe.get_doc(IDS, name)
+            row.value = 'changed'
+            return row
+
         with self.refused():
-            row.save(ignore_permissions=True)
+            changed().save(ignore_permissions=True)
         with self.refused():
-            save(row.as_dict())  # the REST door's own code path
+            save(changed().as_dict())  # the REST door's own code path
         with self.refused():
-            frappe.delete_doc(IDS, row.name, ignore_permissions=True)  # REST DELETE on the child DocType
+            frappe.delete_doc(IDS, name, ignore_permissions=True)  # REST DELETE on the child DocType
         self.assertEqual(self.stored(), ['A1', 'B2'])
