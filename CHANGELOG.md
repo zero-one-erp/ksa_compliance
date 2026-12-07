@@ -8,6 +8,18 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+## ZerOne 0.61.16 — 2026-12-08
+
+The owner's P0 for the 8 Dec deploy (D-20261208-1: «make it saudi time for saudi customers»).
+
+- fix(zatca): **every ZATCA time is Saudi time** (`zatca_clock.py`). The XML's IssueDate/IssueTime, a prepayment
+  reference's IssueDate/IssueTime and the Phase 1 QR's tag 3 are the posting moment converted from the site's zone
+  (System Settings) to Asia/Riyadh. On a Riyadh site the XML does not change; on a site left on another zone the
+  documents still carry the Saudi moment (BR-KSA-70: «hh:mm:ss for time expressed in AST»).
+- fix(zatca): **the Phase 1 QR's time has no «Z»**: tag 3 was the moment in UTC with «Z», and ZATCA's app shows that
+  clock as written, so a 02:12 Riyadh sale read 23:12 the day before. It is now Saudi time, «2026-12-08T02:12:00»,
+  as the Phase 2 QR already writes it. Invoices already printed, reported or cleared are not changed.
+
 ## ZerOne 0.61.15 — 2026-12-07
 
 For the 7 Dec backlog deploy: the POS Invoice's whole-bill discount reason (owner D-20261202-3, question 5 B), the cash
