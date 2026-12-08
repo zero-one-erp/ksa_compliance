@@ -478,3 +478,4 @@ Write the reason for this credit or debit note: e-invoicing refuses a note witho
 "Write the reason for the return: it goes on the credit note, and e-invoicing refuses a note without one.",اكتب سبب الإرجاع: يُكتب في الإشعار الدائن، وترفض الهيئة أي إشعار بلا سبب.
 "{0} has no reason, and e-invoicing refuses a note without one. Write the reason, then send it again.",الإشعار {0} بلا سبب، وترفض الهيئة أي إشعار بلا سبب. اكتب السبب ثم أعد إرساله.
 Return reason added after e-invoicing rejected the note: {0},أُضيف سبب الإرجاع بعد أن رفضت الهيئة الإشعار: {0}
+"This invoice takes a discount after VAT, so its e-invoice would state a wrong amount to pay. Untick «Is Cash or Non Trade Discount», then submit it again.",في هذه الفاتورة خصم بعد الضريبة، فتذكر فاتورتها الإلكترونية مبلغًا مستحقًا غير صحيح. أزل علامة «هل هو نقداً أم خصم غير تجاري؟» ثم اعتمدها من جديد.

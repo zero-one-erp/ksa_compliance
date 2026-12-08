@@ -266,3 +266,34 @@ class TestPayableIsTheBill(BillCase):
             sale = self.sell(rows, inc=inc, discount=discount, whole_riyals=whole)
             self.check(name, sale)
             self.check(name + '-refund', self.give_back(sale, REASON))
+
+
+class TestDiscountAfterVat(BillCase):
+    """«Is Cash or Non Trade Discount»: the bill charges 105 and its XML would say 115."""
+
+    def record(self, after_vat):
+        """The invoice's e-invoice record as far as the signing, and whether it got there."""
+        from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields import (
+            sales_invoice_additional_fields as module,
+        )
+
+        invoice = self.draft([('food', 1, 100)], inc=0, discount=10)
+        invoice.is_cash_or_non_trade_discount = after_vat
+        invoice.save()
+        self.assertEqual((invoice.grand_total, invoice.total_taxes_and_charges), (105, 15 if after_vat else 13.7))
+        record = module.SalesInvoiceAdditionalFields.create_for_invoice(invoice.name, 'Sales Invoice')
+        with (
+            mock.patch.object(module.ZATCABusinessSettings, 'for_invoice', return_value=self.settings),
+            mock.patch.object(module.SalesInvoiceAdditionalFields, '_prepare_for_zatca') as sign,
+        ):
+            try:
+                record.before_insert()
+            except frappe.ValidationError as refusal:
+                self.assertIn('Is Cash or Non Trade Discount', str(refusal))
+        return sign.called
+
+    def test_no_e_invoice_is_made_for_a_discount_after_vat(self):
+        self.assertFalse(self.record(after_vat=1))
+
+    def test_an_ordinary_discount_is_made_as_before(self):
+        self.assertTrue(self.record(after_vat=0))

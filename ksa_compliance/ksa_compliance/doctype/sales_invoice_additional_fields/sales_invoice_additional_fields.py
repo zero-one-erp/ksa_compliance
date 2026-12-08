@@ -20,7 +20,7 @@ from frappe.contacts.doctype.address.address import Address
 from frappe.core.doctype.file.file import File
 from frappe.model.document import Document
 from frappe.translate import print_language
-from frappe.utils import cint, now_datetime, get_link_to_form, strip, get_url
+from frappe.utils import cint, flt, now_datetime, get_link_to_form, strip, get_url
 from frappe.utils.pdf import get_file_data_from_writer
 from pypdf import PdfWriter
 from result import is_err, Result, Err, Ok
@@ -188,6 +188,7 @@ class SalesInvoiceAdditionalFields(Document):
         sales_invoice = cast(
             SalesInvoice | POSInvoice | PaymentEntry, frappe.get_doc(self.invoice_doctype, self.sales_invoice)
         )
+        _refuse_discount_after_vat(sales_invoice)
         is_export = _check_invoice_for_export(sales_invoice)
         self.uuid = str(uuid.uuid4())
         self.tax_currency = 'SAR'  # Review: Set as "SAR" as a default tax currency value
@@ -842,6 +843,22 @@ def _get_invoice_type(settings: ZATCABusinessSettings, customer: Customer) -> In
         return 'Standard'
 
     return 'Simplified'
+
+
+def _refuse_discount_after_vat(doc: SalesInvoice | POSInvoice | PaymentEntry) -> None:
+    """ERPNext's «Is Cash or Non Trade Discount» comes off the grand total after VAT: 100 + 15 VAT less 10 charges 105,
+    while its lines and VAT still say 115. The XML has no place for it, so it would state 115 payable. Every e-invoice
+    computed here passes this: an invoice's submit (undone by the refusal) and «Fix Rejection»."""
+    if (
+        cint(doc.get('is_cash_or_non_trade_discount'))
+        and doc.get('apply_discount_on') == 'Grand Total'
+        and flt(doc.get('discount_amount'))
+    ):
+        frappe.throw(
+            _(
+                'This invoice takes a discount after VAT, so its e-invoice would state a wrong amount to pay. Untick «Is Cash or Non Trade Discount», then submit it again.'
+            )
+        )
 
 
 def _check_invoice_for_export(doc: SalesInvoice | POSInvoice | PaymentEntry) -> bool:

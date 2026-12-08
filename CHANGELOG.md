@@ -18,6 +18,8 @@ to a section with the version name.
 - fix(zatca): **the XML's payable total is what the bill charges** (ZR-2536). ERPNext's grand total is a halala off
   its own net plus VAT on some discounted bills (96.00 against 96.01); the XML states it as PayableRoundingAmount. A
   refund's rounding to whole riyals had the wrong sign and is corrected. Invoices and the ledger do not change.
+- fix(zatca): **no e-invoice for a discount taken after VAT** («Is Cash or Non Trade Discount», Desk only). A bill of
+  105 would have stated 115 payable. Refused at the submit and at «Fix Rejection», only where the company sends to ZATCA.
 
 ## ZerOne 0.61.17 — 2026-12-08
 
