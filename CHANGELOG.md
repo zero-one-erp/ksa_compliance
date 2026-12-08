@@ -8,6 +8,11 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+## ZerOne 0.61.18 — 2026-12-08
+
+For ZerOne 0.5.1 (owner D-20261208-92). Pin it only with zerone_dining 0.22.1 or later. A migrate adds the field
+«Return/Debit Reason» to POS Invoice and Delivery Note.
+
 - fix(zatca): **a credit or debit note always states its reason** (BR-KSA-17, ZR-2537). Where the company sends to
   ZATCA, a note with no «Return/Debit Reason» is refused at its submit, whichever way it is submitted; before, only
   the Desk form asked, and ZATCA rejected the note for good. POS Invoice gets the field, so its XML carries the
