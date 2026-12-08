@@ -74,7 +74,7 @@ class BillCase(ZeroneSiteTestCase):
         item_group = self.new(doctype='Item Group', item_group_name=token, parent_item_group=self.root('Item Group')).name
         uom = self.new(doctype='UOM', uom_name=token).name
         self.items = {}
-        for key in ('food', 'drink', 'deposit'):
+        for key in ('food', 'drink', 'sweet', 'deposit'):
             taxes = [{'item_tax_template': out, 'tax_category': name} for name in self.category.values()]
             self.items[key] = self.new(doctype='Item', item_code=token + key, item_name=key, item_group=item_group,
                                        stock_uom=uom, is_stock_item=0, taxes=taxes if key == 'deposit' else []).name
@@ -239,7 +239,7 @@ class TestPayableIsTheBill(BillCase):
         ('top-food', FOOD, 0, 0, False),
         ('top-food-riyals', FOOD, 0, 0, True),
         ('top-fooddisc-riyals', FOOD, 0, 10, True),
-        ('inc-odd', [('food', 3, 7.35), ('drink', 1, 13.45), ('food', 1, 9.99)], 1, 3.33, False),
+        ('inc-odd', [('food', 3, 7.35), ('drink', 1, 13.45), ('sweet', 1, 9.99)], 1, 3.33, False),
     )
 
     def check(self, name, doc):
