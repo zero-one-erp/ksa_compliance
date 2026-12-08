@@ -478,4 +478,13 @@ Write the reason for this credit or debit note: e-invoicing refuses a note witho
 "Write the reason for the return: it goes on the credit note, and e-invoicing refuses a note without one.",اكتب سبب الإرجاع: يُكتب في الإشعار الدائن، وترفض الهيئة أي إشعار بلا سبب.
 "{0} has no reason, and e-invoicing refuses a note without one. Write the reason, then send it again.",الإشعار {0} بلا سبب، وترفض الهيئة أي إشعار بلا سبب. اكتب السبب ثم أعد إرساله.
 Return reason added after e-invoicing rejected the note: {0},أُضيف سبب الإرجاع بعد أن رفضت الهيئة الإشعار: {0}
+Opening balance,رصيد افتتاحي
+Opening invoices in draft,فواتير افتتاحية ما زالت مسودات
+"With e-invoicing on, an opening balance is not corrected by a credit or debit note. Correct it with a journal entry. Do not add a tax row.",الفوترة الإلكترونية مفعّلة، فلا يُصحَّح الرصيد الافتتاحي بإشعار دائن أو مدين. صحّحه بقيد يومية، ولا تُضف سطر ضريبة.
+"With e-invoicing on, an opening balance is not entered as an invoice. Enter it with an opening journal entry. Do not add a tax row.",الفوترة الإلكترونية مفعّلة، فلا يُدخل الرصيد الافتتاحي كفاتورة. أدخله بقيد افتتاحي، ولا تُضف سطر ضريبة.
+A credit or debit note on an opening balance carries no tax: the tax belongs to the invoice of the previous system. Correct the balance with a journal entry.,الإشعار الدائن أو المدين على رصيد افتتاحي لا يحمل ضريبة: الضريبة تخص فاتورة النظام السابق. صحّح الرصيد بقيد يومية.
+An opening balance carries no tax and is not sent to the authority. Delete this draft and enter the balance with an opening journal entry.,الرصيد الافتتاحي لا يحمل ضريبة ولا يُرسل إلى الهيئة. احذف هذه المسودة وأدخل الرصيد بقيد افتتاحي.
+"An opening balance carries no tax: it was invoiced in the previous system. Remove the tax rows, then submit.",الرصيد الافتتاحي لا يحمل ضريبة: صدرت فاتورته في النظام السابق. احذف أسطر الضريبة ثم اعتمد.
+{0} is an opening balance or a note on one: it is not sent to the authority.,{0} رصيد افتتاحي أو إشعار على رصيد افتتاحي: لا يُرسل إلى الهيئة.
+E-invoicing cannot be switched on yet. Opening invoices still in draft for {0}: {1}. Submit or delete them first. They are in the list {2}. The first ones: {3},لا يمكن تفعيل الفوترة الإلكترونية بعد. عدد الفواتير الافتتاحية التي ما زالت مسودات في {0}: {1}. اعتمدها أو احذفها أولًا. تجدها في قائمة {2}. أولها: {3}
 "This invoice takes a discount after VAT, so its e-invoice would state a wrong amount to pay. Untick «Is Cash or Non Trade Discount», then submit it again.",في هذه الفاتورة خصم بعد الضريبة، فتذكر فاتورتها الإلكترونية مبلغًا مستحقًا غير صحيح. أزل علامة «هل هو نقداً أم خصم غير تجاري؟» ثم اعتمدها من جديد.

@@ -128,7 +128,7 @@ def refuse_tax_rows(doc, method=None) -> None:
     if zatca_on:
         _refuse(
             _(
-                'An opening balance carries no tax and is not sent to ZATCA. Delete this draft and enter the balance with an opening journal entry.'
+                'An opening balance carries no tax and is not sent to the authority. Delete this draft and enter the balance with an opening journal entry.'
             )
         )
     _refuse(
@@ -142,7 +142,7 @@ def is_held(doctype: str, name: str) -> bool:
 
 
 def held_message(name: str) -> str:
-    return _('{0} is an opening balance or a note on one: it is not sent to ZATCA.').format(escape_html(name))
+    return _('{0} is an opening balance or a note on one: it is not sent to the authority.').format(escape_html(name))
 
 
 def refuse_record(doctype: str, name: str) -> None:

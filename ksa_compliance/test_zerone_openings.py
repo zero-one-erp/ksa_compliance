@@ -38,6 +38,7 @@ class OpeningCase(BillCase):
         for patch in (
             mock.patch.object(requests.Session, 'request', refuse),
             mock.patch.object(zatca_cli, 'sign_invoice', return_value=signed),
+            mock.patch.object(settings_module.ZATCABusinessSettings, 'private_key_path', '/dev/null'),
             mock.patch('frappe.utils.background_jobs.enqueue',
                        side_effect=lambda *a, **kw: self.jobs.append(kw.get('siaf_name'))),
             # The send path commits and rolls back; the test's savepoint must outlive it.
@@ -49,13 +50,13 @@ class OpeningCase(BillCase):
         self.opening_account = frappe.db.get_value('Account', {'company': self.company, 'account_type': 'Temporary'})
 
     def phase_2(self, enabled=1):
-        self.settings.name = None
-        self.settings.update({
-            'enable_zatca_integration': enabled, 'sync_with_zatca': 'Batches', 'zatca_cli_path': '/dev/null/cli',
+        settings = frappe.copy_doc(self.settings)      # a new one each time: a refused insert leaves its document spoilt
+        settings.update({
+            'status': 'Active', 'enable_zatca_integration': enabled, 'sync_with_zatca': 'Batches', 'zatca_cli_path': '/dev/null/cli',
             'type_of_business_transactions': 'Let the system decide (both)', 'security_token': 'x', 'secret': 'x',
             'production_request_id': 'x', 'production_security_token': 'x', 'production_secret': 'x',
         })
-        return self.settings.insert(ignore_permissions=True)
+        return settings.insert(ignore_permissions=True)
 
     def phase_1(self):
         return frappe.get_doc({'doctype': PHASE_1, 'company': self.company, 'address': self.settings.company_address,
@@ -76,6 +77,7 @@ class OpeningCase(BillCase):
             **values,
         })
         if taxed:
+            doc.taxes_and_charges, doc.tax_category = self.tax[0], self.category[0]
             self.add_tax(doc, rate)
         doc.flags.dont_auto_add_taxes = True
         return doc.insert(ignore_permissions=True)
@@ -133,6 +135,8 @@ class TestSwitchingOn(OpeningCase):
         with self.assertRaises(openings.OpeningDraftsLeft):
             settings.save(ignore_permissions=True)
         draft.submit()
+        settings = frappe.get_doc(SETTINGS, settings.name)
+        settings.enable_zatca_integration = 1
         settings.save(ignore_permissions=True)
 
     def test_phase_1_waits_too(self):
