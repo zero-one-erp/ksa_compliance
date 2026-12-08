@@ -6,6 +6,8 @@ from frappe.model.document import Document
 from frappe.utils.data import get_link_to_form
 from frappe.query_builder import DocType
 
+from ksa_compliance import openings
+
 
 class ZATCAPhase1BusinessSettings(Document):
     # begin: auto-generated types
@@ -38,6 +40,9 @@ class ZATCAPhase1BusinessSettings(Document):
                 f'ZATCA Phase 2 Business Settings already enabled for company {self.company}: {link}',
                 title='Another Setting Already Enabled',
             )
+        # Switched on by this save: the database still holds the company as it was before it.
+        if self.status == 'Active' and not self.is_enabled_for_company(self.company):
+            openings.refuse_drafts(self.company)
 
     @staticmethod
     def is_enabled_for_company(company_id: str) -> bool:

@@ -15,6 +15,7 @@ from ksa_compliance.background_jobs import sync_e_invoices
 from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields import (
     sales_invoice_additional_fields as siaf_module,
 )
+from ksa_compliance.ksa_compliance.doctype.zatca_business_settings import zatca_business_settings as settings_module
 from ksa_compliance.standard_doctypes import sales_invoice as si_hooks
 from ksa_compliance.test_zerone_return_reason import FIRST_HASH, REASON, BillCase
 
@@ -273,16 +274,48 @@ class TestNothingIsSent(OpeningCase):
             self.assertNotIn('include tax rate', str(refused.exception))
 
     def test_an_opening_zatca_already_has_is_credited_as_before(self):
-        for status, docstatus in (('Accepted', 1), ('Ready For Batch', 0)):
-            with self.subTest(status=status):
-                opening = self.submitted_before_the_lock()
-                self.record_of(opening.name, status, docstatus)
-                with mock.patch.object(openings, 'refuse_drafts'):
-                    if not frappe.db.exists(SETTINGS, {'company': self.company}):
-                        self.phase_2()
-                note = self.note_on(opening).insert(ignore_permissions=True)
-                note.submit()
-                self.assertEqual(self.records(note.name), 1)
+        opening = self.submitted_before_the_lock()
+        self.record_of(opening.name, 'Accepted', 1)
+        self.phase_2()
+        note = self.note_on(opening).insert(ignore_permissions=True)
+        note.submit()
+        self.assertEqual(self.records(note.name), 1)
+        self.assertEqual(openings.held_records(self.company), [])
+        self.send_everything()
+        self.assertTrue(self.calls)
+
+    def test_a_record_waiting_from_before_is_held_and_listed_not_changed(self):
+        waiting = {status: self.submitted_before_the_lock() for status in ('Ready For Batch', 'Resend')}
+        records = {status: self.record_of(doc.name, status, 0) for status, doc in waiting.items()}
+        settings = self.phase_2()
+        before = [frappe.get_doc(SIAF, name).as_dict() for name in records.values()]
+
+        self.send_everything()
+        for status, record in records.items():
+            self.assertEqual(zatca_sending.send_pending(record)['skipped'], 'opening')
+            with self.assertRaises(openings.OpeningNotAnEInvoice):
+                zatca_sending.send_now(waiting[status].name)
+        self.assertEqual(zatca_sending._due_invoices(self.company, 'Sales Invoice', 10), [])
+        zatca_sending.alert_near_reporting_limit()
+        self.assertEqual(self.calls, [])
+        self.assertEqual([frappe.get_doc(SIAF, name).as_dict() for name in records.values()], before)
+
+        self.assertEqual({row['record'] for row in openings.held_records(self.company)}, set(records.values()))
+        status = zatca_sending.get_sending_status(company=self.company)
+        self.assertEqual(len(status['data']), 2)
+        self.assertEqual(status['near_deadline'], 0)
+        for row in status['data']:
+            self.assertTrue(row['held'])
+            self.assertIn(row['invoice'], row['held_message'])
+            self.assertFalse(row['can_send'])
+            self.assertIsNone(row['hours_left'])
+
+        # A note on one that waits is an opening's note, and a renewal of the certificate does not wait for them.
+        note = self.note_on(waiting['Resend']).insert(ignore_permissions=True)
+        with self.assertRaises(openings.OpeningNotAnEInvoice):
+            note.submit()
+        settings_module.revoke_business_settings(settings.name, self.company)
+        self.assertEqual(frappe.db.get_value(SETTINGS, settings.name, 'status'), 'Revoked')
 
     def test_the_sending_list_leaves_out_an_opening_with_no_record(self):
         plain, reported = self.submitted_opening(), self.submitted_before_the_lock()

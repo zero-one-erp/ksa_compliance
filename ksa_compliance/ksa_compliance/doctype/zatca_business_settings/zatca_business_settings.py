@@ -25,7 +25,7 @@ import ksa_compliance.zatca_api as api
 import ksa_compliance.zatca_cli as cli
 import ksa_compliance.zatca_files
 from frappe.utils import get_url, get_url_to_list
-from ksa_compliance import logger
+from ksa_compliance import logger, openings
 from ksa_compliance.invoice import InvoiceMode
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
@@ -121,6 +121,15 @@ class ZATCABusinessSettings(Document):
             'NWZlY2ViNjZmZmM4NmYzOGQ5NTI3ODZjNmQ2OTZjNzljMmRiYzIzOWRkNGU5MWI0NjcyOWQ3M2EyN2ZiNTdlOQ=='
         )
         invoice_counting_doc.insert(ignore_permissions=True)
+
+    def validate(self):
+        # Switched on by this save: the database still holds the company as it was before it.
+        if (
+            self.status == 'Active'
+            and self.enable_zatca_integration
+            and not ZATCABusinessSettings.is_enabled_for_company(self.company)
+        ):
+            openings.refuse_drafts(self.company)
 
     def before_insert(self):
         if self.automatic_vat_account_configuration == 1:
@@ -502,7 +511,10 @@ def revoke_business_settings(settings_id: str, company: str):
         .where(siaf.docstatus == 0)
     ).run(as_dict=True)
 
-    _draft_invoices_count = q[0]['draft_invoices_count']
+    # A held opening's record is never sent (openings.py), so it does not stand in the way. Payment Entries are not
+    # counted above.
+    held = [row for row in openings.held_records(company) if row['doctype'] != 'Payment Entry']
+    _draft_invoices_count = q[0]['draft_invoices_count'] - len(held)
     if _draft_invoices_count > 0:
         sync_invoices_url = get_url(uri='/app/e-invoicing-sync')
         sync_invoices_page = f'<a href="{sync_invoices_url}">{ft("Sync Invoices Page")}</a>'

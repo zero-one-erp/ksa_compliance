@@ -26,7 +26,7 @@ from pypdf import PdfWriter
 from result import is_err, Result, Err, Ok
 
 from ksa_compliance import SALES_INVOICE_CODE, DEBIT_NOTE_CODE, CREDIT_NOTE_CODE, PREPAYMENT_INVOICE_CODE
-from ksa_compliance import logger
+from ksa_compliance import logger, openings
 from ksa_compliance import zatca_api as api
 from ksa_compliance import zatca_cli as cli
 from ksa_compliance import zatca_sending_rules
@@ -168,6 +168,7 @@ class SalesInvoiceAdditionalFields(Document):
         self.invoice_xml = precomputed_invoice.invoice_xml
 
     def before_insert(self):
+        openings.refuse_record(self.invoice_doctype, self.sales_invoice)
         self.integration_status = 'Ready For Batch'
         self.is_latest = True
         # Mark any pre-existing sales invoice additional fields as no longer being latest: those of the same document
@@ -716,6 +717,7 @@ def fix_rejection(id: str, return_reason: str | None = None):
     if not settings:
         fthrow(ft('Missing ZATCA business settings for sales invoice: $invoice', invoice=siaf.sales_invoice))
 
+    openings.refuse_record(siaf.invoice_doctype, siaf.sales_invoice)
     supply_return_reason(siaf.invoice_doctype, siaf.sales_invoice, return_reason)
 
     new_siaf = SalesInvoiceAdditionalFields.create_for_invoice(siaf.sales_invoice, siaf.invoice_doctype)

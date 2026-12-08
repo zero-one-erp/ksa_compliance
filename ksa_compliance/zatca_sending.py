@@ -16,7 +16,7 @@ from frappe import _
 from frappe.utils import cint, get_datetime, get_time, getdate, now_datetime
 from result import is_ok
 
-from ksa_compliance import logger
+from ksa_compliance import logger, openings
 from ksa_compliance import zatca_sending_rules as rules
 from ksa_compliance import zatca_status_query as status_query
 
@@ -83,7 +83,8 @@ def send_pending(siaf_name: str) -> dict:
     """Sends one pending additional fields document to ZATCA through the existing submit path, under the send lock.
 
     Returns {'siaf', 'sent', 'outcome', 'integration_status', 'message', 'skipped'}. `skipped` is None when a send was
-    made, else 'in_progress' (another worker holds the lock) or 'not_pending' (it is already final or gone).
+    made, else 'in_progress' (another worker holds the lock), 'not_pending' (it is already final or gone) or 'opening'
+    (held: an opening balance, or a note on one, is not sent; see openings.py).
     `outcome` ('sent' | 'failed' | 'retrying', see rules.send_outcome) and `sent` follow the status the send stored,
     never the call's Ok: submit_to_zatca answers Ok for Rejected, Duplicate and Resend too (Duplicate counts as sent:
     ZATCA already holds the invoice, see rules.ALREADY_AT_ZATCA_STATUSES).
@@ -99,7 +100,11 @@ def send_pending(siaf_name: str) -> dict:
 
         # A locking read sees the latest committed row whatever this transaction read before.
         row = frappe.db.get_value(
-            SIAF, siaf_name, ['docstatus', 'integration_status', 'is_latest'], as_dict=True, for_update=True
+            SIAF,
+            siaf_name,
+            ['docstatus', 'integration_status', 'is_latest', 'invoice_doctype', 'sales_invoice'],
+            as_dict=True,
+            for_update=True,
         )
         # A superseded draft (a newer additional fields document of the same invoice exists) is never sent: the newer
         # one carries the invoice, with its own UUID, counter and hash
@@ -111,6 +116,11 @@ def send_pending(siaf_name: str) -> dict:
                 row.integration_status if row else None,
                 _('This invoice is not waiting to be sent'),
                 'not_pending',
+            )
+        if openings.is_held(row.invoice_doctype, row.sales_invoice):
+            frappe.db.rollback()
+            return _send_result(
+                siaf_name, row.integration_status, openings.held_message(row.sales_invoice), 'opening'
             )
 
         try:
@@ -377,7 +387,7 @@ def _due_invoices(company: str, invoice_doctype: str, limit: int) -> list[str]:
 
     inv = f'`tab{invoice_doctype}`'
     col = _columns(invoice_doctype)
-    where = ''.join(f' and {w}' for w in col['where'])
+    where = ''.join(f' and {w}' for w in col['where']) + f' and {inv}.name not in %(held)s'
     return frappe.db.sql_list(
         f"""select {inv}.name from {inv} join `tab{SIAF}` siaf on siaf.sales_invoice = {inv}.name
                 and siaf.invoice_doctype = %(doctype)s and siaf.is_latest = 1
@@ -385,7 +395,13 @@ def _due_invoices(company: str, invoice_doctype: str, limit: int) -> list[str]:
                 and siaf.docstatus = 0 and siaf.integration_status in %(pending)s{where}{get_match_cond(invoice_doctype)}
             order by {col['issued_at']} asc, {inv}.name asc
             limit %(limit)s""",
-        {'doctype': invoice_doctype, 'company': company, 'pending': rules.PENDING_STATUSES, 'limit': limit},
+        {
+            'doctype': invoice_doctype,
+            'company': company,
+            'pending': rules.PENDING_STATUSES,
+            'held': _held(invoice_doctype),
+            'limit': limit,
+        },
     )
 
 
@@ -510,6 +526,8 @@ def _send_now(invoice: str, invoice_doctype: str) -> dict:
     result = send_pending(siaf.name)
     if result['skipped'] == 'in_progress':
         frappe.throw(_('{0} is already being sent to ZATCA').format(invoice), exc=ZatcaSendInProgress)
+    if result['skipped'] == 'opening':
+        frappe.throw(result['message'], openings.OpeningNotAnEInvoice)
     if result['skipped'] == 'not_pending':
         frappe.throw(
             _('{0} cannot be sent again: its ZATCA status is final ({1})').format(
@@ -613,6 +631,11 @@ def get_sending_status(
     col = _columns(invoice_doctype)
     values = {'doctype': invoice_doctype, 'companies': tuple(companies), 'start': start, 'page_length': page_length}
     base = [f'{inv}.docstatus = 1', f'{inv}.company in %(companies)s', *col['where']]
+    held = _held(invoice_doctype)
+    values['held'] = held
+    if invoice_doctype != 'Payment Entry':
+        # An opening balance is never sent (openings.py): with no record it is not «not sent»
+        base.append(f"(siaf.name is not null or ifnull({inv}.is_opening, 'No') != 'Yes')")
     if from_date:
         base.append(f'{inv}.posting_date >= %(from_date)s')
         values['from_date'] = getdate(from_date)
@@ -667,7 +690,7 @@ def get_sending_status(
         as_dict=True,
     )
 
-    data = [_status_row(row, invoice_doctype, now) for row in rows]
+    data = [_status_row(row, invoice_doctype, now, held) for row in rows]
     return {
         'data': data,
         'total': total,
@@ -740,14 +763,20 @@ def _group_condition(group: str) -> str:
     )
 
 
-def _status_row(row, invoice_doctype: str, now: datetime.datetime) -> dict:
+def _held(invoice_doctype: str) -> tuple[str, ...]:
+    """The invoices whose waiting record is held (openings.py); never empty, for SQL's «in»."""
+    return ('', *(row['invoice'] for row in openings.held_records() if row['doctype'] == invoice_doctype))
+
+
+def _status_row(row, invoice_doctype: str, now: datetime.datetime, held: tuple[str, ...] = ()) -> dict:
     has_siaf = bool(row.siaf)
+    is_held = row.invoice in held
     group = rules.status_group(row.integration_status, has_siaf)
     invoice_type = None
     if has_siaf and row.invoice_type_transaction:
         invoice_type = 'Standard' if rules.is_standard_transaction(row.invoice_type_transaction) else 'Simplified'
     issued_at = _issued_at(row.posting_date, row.posting_time)
-    pending_simplified = group == 'not_sent' and invoice_type == 'Simplified'
+    pending_simplified = group == 'not_sent' and invoice_type == 'Simplified' and not is_held
     return {
         'invoice': row.invoice,
         'invoice_doctype': invoice_doctype,
@@ -763,7 +792,13 @@ def _status_row(row, invoice_doctype: str, now: datetime.datetime) -> dict:
         'status_group': group,
         'invoice_type': invoice_type,
         'last_attempt': row.last_attempt,
-        'can_send': has_siaf and row.siaf_docstatus == 0 and row.integration_status in rules.PENDING_STATUSES,
+        # An opening balance, or a note on one, with a record from before openings.py: not sent, and why
+        'held': is_held,
+        'held_message': openings.held_message(row.invoice) if is_held else '',
+        'can_send': has_siaf
+        and row.siaf_docstatus == 0
+        and row.integration_status in rules.PENDING_STATUSES
+        and not is_held,
         'hours_left': rules.hours_left(issued_at, now) if pending_simplified and issued_at else None,
         'near_deadline': pending_simplified and rules.is_near_reporting_limit(issued_at, now),
     }
@@ -784,6 +819,7 @@ def _count_near_deadline(invoice_doctype, companies, customer, match, now) -> in
         'companies': tuple(companies),
         'cutoff': rules.alert_cutoff(now),
         'pending': rules.PENDING_STATUSES,
+        'held': _held(invoice_doctype),
     }
     conds = ''.join(f' and {w}' for w in col['where'])
     if customer:
@@ -801,10 +837,10 @@ def _count_near_deadline(invoice_doctype, companies, customer, match, now) -> in
 
 
 def _near_deadline_condition(col: dict) -> str:
-    """SQL for a pending simplified invoice at or past the alert threshold; takes %(pending)s and %(cutoff)s."""
+    """SQL for a pending simplified invoice at or past the alert threshold; takes %(pending)s, %(cutoff)s, %(held)s."""
     return (
         "(siaf.docstatus = 0 and siaf.integration_status in %(pending)s and siaf.invoice_type_transaction like '02%%'"
-        f' and {col["issued_at"]} <= %(cutoff)s)'
+        f' and {col["issued_at"]} <= %(cutoff)s and {col["name"]} not in %(held)s)'
     )
 
 
@@ -965,6 +1001,8 @@ def alert_near_reporting_limit() -> None:
         # One row's failure must not stop the rest: rows come oldest first, so it would fail first on every run and
         # no later invoice would ever be alerted on. It stays unmarked and is tried again next run.
         try:
+            if openings.is_held(row.invoice_doctype, row.invoice):
+                continue  # never sent (openings.py): no limit runs for it
             threshold = rules.alert_after_hours(resolver.mode(row))
             if not rules.is_near_reporting_limit(get_datetime(row.issued_at), now, threshold):
                 continue  # the safety net sends it first; alerted later only if it is still pending
