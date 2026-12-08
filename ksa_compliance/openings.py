@@ -5,7 +5,9 @@ an e-invoice here, and neither is a credit or debit note on it. The rule is aske
 
 - `refuse_drafts`: ZATCA is not switched on while the company has openings in draft (both settings' validate; a tool
   that writes the settings row without saving the document calls it itself).
-- `refuse_untaxed`: with ZATCA on, an opening is not saved as an invoice; its balance is an opening journal entry.
+- `refuse_untaxed`: with ZATCA on, an opening is not saved as an invoice. Openings are entered before ZATCA is
+  switched on; ZerOne support helps with a missed one. No text sends the user to a journal: real estate's arrears,
+  portal and termination do not count one (ZR-2584).
 - `refuse_tax_rows`: an opening with a tax row is not submitted, ZATCA on or off.
 - `refuse_record`: no ZATCA record is made for one, whoever asks (the record's own before_insert).
 
@@ -98,12 +100,12 @@ def refuse_untaxed(doc) -> None:
     if _is_note(doc):
         _refuse(
             _(
-                'With e-invoicing on, an opening balance is not corrected by a credit or debit note. Correct it with a journal entry. Do not add a tax row.'
+                'With e-invoicing on, an opening balance is not corrected by a credit or debit note. Do not add a tax row. ZerOne support helps you correct it.'
             )
         )
     _refuse(
         _(
-            'With e-invoicing on, an opening balance is not entered as an invoice. Enter it with an opening journal entry. Do not add a tax row.'
+            'With e-invoicing on, an opening balance is not entered as an invoice: opening balances are entered before it is switched on. ZerOne support helps with one that was missed. Do not add a tax row.'
         )
     )
 
@@ -122,13 +124,13 @@ def refuse_tax_rows(doc, method=None) -> None:
             return
         _refuse(
             _(
-                'A credit or debit note on an opening balance carries no tax: the tax belongs to the invoice of the previous system. Correct the balance with a journal entry.'
+                'A credit or debit note on an opening balance carries no tax: the tax belongs to the invoice of the previous system. ZerOne support helps you correct the balance.'
             )
         )
     if zatca_on:
         _refuse(
             _(
-                'An opening balance carries no tax and is not sent to the authority. Delete this draft and enter the balance with an opening journal entry.'
+                'An opening balance carries no tax and is not sent to the authority. Opening balances are entered before e-invoicing is switched on. ZerOne support helps with one that was missed.'
             )
         )
     _refuse(

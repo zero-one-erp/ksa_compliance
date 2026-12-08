@@ -267,14 +267,15 @@ class TestNothingIsSent(OpeningCase):
             self.assertTrue(openings.kept_from_zatca(note))
         self.assertFalse(openings.kept_from_zatca(self.give_back(sale, REASON)))
 
-    def test_the_refusal_names_the_journal_entry_not_a_tax_row(self):
+    def test_the_refusal_names_support_not_a_tax_row_or_a_journal(self):
         opening = self.submitted_opening()
         self.phase_2()
         for make in (self.opening, lambda: self.note_on(opening).insert(ignore_permissions=True)):
             frappe.clear_messages()
             with self.assertRaises(openings.OpeningNotAnEInvoice) as refused:
                 make()
-            self.assertIn('journal entry', str(refused.exception))
+            self.assertIn('ZerOne support', str(refused.exception))
+            self.assertNotIn('journal', str(refused.exception))
             self.assertNotIn('include tax rate', str(refused.exception))
 
     def test_an_opening_zatca_already_has_is_credited_as_before(self):
