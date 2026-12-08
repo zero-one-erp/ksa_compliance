@@ -8,6 +8,19 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+- fix(zatca): **a credit or debit note always states its reason** (BR-KSA-17, ZR-2537). Where the company sends to
+  ZATCA, a note with no «Return/Debit Reason» is refused at its submit, whichever way it is submitted; before, only
+  the Desk form asked, and ZATCA rejected the note for good. POS Invoice gets the field, so its XML carries the
+  cashier's reason instead of a fixed «Return of goods». A Delivery Note return gets it too, for the credit note
+  ERPNext makes with «Issue Credit Note». «Fix Rejection» asks for a missing reason, so a rejected note can be sent.
+  `bench --site <site> execute ksa_compliance.return_reason.notes_without_reason` lists them (read only).
+  Needs zerone_dining with #174, whose dish-deposit refunds write their reason.
+- fix(zatca): **the XML's payable total is what the bill charges** (ZR-2536). ERPNext's grand total is a halala off
+  its own net plus VAT on some discounted bills (96.00 against 96.01); the XML states it as PayableRoundingAmount. A
+  refund's rounding to whole riyals had the wrong sign and is corrected. Invoices and the ledger do not change.
+- fix(zatca): **no e-invoice for a discount taken after VAT** («Is Cash or Non Trade Discount», Desk only). A bill of
+  105 would have stated 115 payable. Refused at the submit and at «Fix Rejection», only where the company sends to ZATCA.
+
 ## ZerOne 0.61.17 — 2026-12-08
 
 For the 8 Dec deploy: the tables' rows change only through their documents (ZR-2187, owner D-20261207-23).

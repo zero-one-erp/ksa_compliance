@@ -46,18 +46,35 @@ async function fix_rejection(frm) {
     let message = __("<p>This will create a new Sales Invoice Additional Fields document for the invoice '{0}' and " +
         "submit it to ZATCA. <strong>Make sure you have updated any bad configuration that lead to the initial rejection</strong>.</p>" +
         "<p>Do you want to proceed?</p>", [invoice_link])
-    frappe.confirm(message, async () => {
+    const fix = async (return_reason) => {
         await frappe.call({
             freeze: true,
             freeze_message: __('Please wait...'),
             method: "ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields.sales_invoice_additional_fields.fix_rejection",
             args: {
                 id: frm.doc.name,
+                return_reason,
             },
         });
         // Reload the document to update the 'Is Latest' flag and hide the fix rejection button if we successfully
         // created a new SIAF
         frm.reload_doc();
-    }, () => {
+    };
+    // A credit or debit note that went out without its reason: ask for it, or ZATCA rejects the new one too
+    if (await note_without_reason(frm.doc.invoice_doctype, frm.doc.sales_invoice)) {
+        frappe.prompt([
+            {fieldname: 'message', fieldtype: 'HTML', options: message},
+            {fieldname: 'return_reason', fieldtype: 'Data', label: __('Return/Debit Reason'), length: 140, reqd: 1},
+        ], values => fix(values.return_reason), __('Fix Rejection'));
+        return;
+    }
+    frappe.confirm(message, () => fix(), () => {
     });
+}
+
+async function note_without_reason(doctype, name) {
+    if (!['Sales Invoice', 'POS Invoice'].includes(doctype)) return false;
+    const fields = ['is_return', 'custom_return_reason'].concat(doctype === 'Sales Invoice' ? ['is_debit_note'] : []);
+    const note = (await frappe.db.get_value(doctype, name, fields)).message || {};
+    return Boolean((note.is_return || note.is_debit_note) && !(note.custom_return_reason || '').trim());
 }

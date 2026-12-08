@@ -20,7 +20,7 @@ from frappe.contacts.doctype.address.address import Address
 from frappe.core.doctype.file.file import File
 from frappe.model.document import Document
 from frappe.translate import print_language
-from frappe.utils import cint, now_datetime, get_link_to_form, strip, get_url
+from frappe.utils import cint, flt, now_datetime, get_link_to_form, strip, get_url
 from frappe.utils.pdf import get_file_data_from_writer
 from pypdf import PdfWriter
 from result import is_err, Result, Err, Ok
@@ -40,6 +40,7 @@ from ksa_compliance.ksa_compliance.doctype.zatca_precomputed_invoice.zatca_preco
 )
 from ksa_compliance.output_models.e_invoice_output_model import Einvoice
 from ksa_compliance.output_models.service import get_right_fieldname
+from ksa_compliance.return_reason import supply as supply_return_reason
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
 from ksa_compliance.zatca_api import ReportOrClearInvoiceError, ReportOrClearInvoiceResult, ZatcaSendMode
@@ -187,6 +188,7 @@ class SalesInvoiceAdditionalFields(Document):
         sales_invoice = cast(
             SalesInvoice | POSInvoice | PaymentEntry, frappe.get_doc(self.invoice_doctype, self.sales_invoice)
         )
+        _refuse_discount_after_vat(sales_invoice)
         is_export = _check_invoice_for_export(sales_invoice)
         self.uuid = str(uuid.uuid4())
         self.tax_currency = 'SAR'  # Review: Set as "SAR" as a default tax currency value
@@ -683,7 +685,8 @@ def download_xml(id: str):
 
 
 @frappe.whitelist()
-def fix_rejection(id: str):
+def fix_rejection(id: str, return_reason: str | None = None):
+    """``return_reason``: for a credit or debit note that has none (return_reason.supply); not read otherwise."""
     frappe.has_permission('Sales Invoice Additional Fields', throw=True)
 
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
@@ -712,6 +715,8 @@ def fix_rejection(id: str):
     settings = ZATCABusinessSettings.for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
     if not settings:
         fthrow(ft('Missing ZATCA business settings for sales invoice: $invoice', invoice=siaf.sales_invoice))
+
+    supply_return_reason(siaf.invoice_doctype, siaf.sales_invoice, return_reason)
 
     new_siaf = SalesInvoiceAdditionalFields.create_for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
     new_siaf.insert(ignore_permissions=True)
@@ -838,6 +843,22 @@ def _get_invoice_type(settings: ZATCABusinessSettings, customer: Customer) -> In
         return 'Standard'
 
     return 'Simplified'
+
+
+def _refuse_discount_after_vat(doc: SalesInvoice | POSInvoice | PaymentEntry) -> None:
+    """ERPNext's «Is Cash or Non Trade Discount» comes off the grand total after VAT: 100 + 15 VAT less 10 charges 105,
+    while its lines and VAT still say 115. The XML has no place for it, so it would state 115 payable. Every e-invoice
+    computed here passes this: an invoice's submit (undone by the refusal) and «Fix Rejection»."""
+    if (
+        cint(doc.get('is_cash_or_non_trade_discount'))
+        and doc.get('apply_discount_on') == 'Grand Total'
+        and flt(doc.get('discount_amount'))
+    ):
+        frappe.throw(
+            _(
+                'This invoice takes a discount after VAT, so its e-invoice would state a wrong amount to pay. Untick «Is Cash or Non Trade Discount», then submit it again.'
+            )
+        )
 
 
 def _check_invoice_for_export(doc: SalesInvoice | POSInvoice | PaymentEntry) -> bool:
