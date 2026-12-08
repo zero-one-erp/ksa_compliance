@@ -8,12 +8,17 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+## ZerOne 0.61.17 — 2026-12-08
+
+For the 8 Dec deploy: the tables' rows change only through their documents (ZR-2187, owner D-20261207-23).
+
 * Every table ksa_compliance defines changes only through its document (ZR-2187): `hooks.py` lists Additional Buyer
   IDs (the Customer's `custom_additional_ids`), Additional Seller IDs (Branch, ZATCA Business Settings, the additional
   fields) and ZATCA Return Against Reference (Sales Invoice) in `zerone_rows_through_parent`, which zerone_tenant's
   fleet-wide row guard reads: a row written on its own through REST, `frappe.client.save` or a bulk delete is
   refused, for everyone; the document's own save and frappe.client's insert, delete and set_value of a row are
-  unchanged. Until a zerone_tenant with the declared tables (zerone_tenant #156) is pinned, the list does nothing.
+  unchanged. The guard that reads the list is zerone_tenant's on client sites (zerone_tenant #156) and its twin in
+  zerone_platform on the control site (zerone_platform #425): until those are pinned, the list does nothing.
 
 ## ZerOne 0.61.16 — 2026-12-08
 
