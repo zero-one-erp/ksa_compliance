@@ -40,7 +40,7 @@ def require_on_invoice(doc, method=None) -> None:
     if frappe.db.exists('ZATCA Precomputed Invoice', {'sales_invoice': doc.name}):
         return
     frappe.throw(
-        _('Write the reason for this credit or debit note: ZATCA refuses a note without one.'),
+        _('Write the reason for this credit or debit note: e-invoicing refuses a note without one.'),
         ReturnReasonMissing,
         title=_('Return/Debit Reason'),
     )
@@ -54,7 +54,7 @@ def require_on_delivery_note(doc, method=None) -> None:
     if not ZATCABusinessSettings.is_enabled_for_company(doc.company):
         return
     frappe.throw(
-        _('Write the reason for the return: it goes on the credit note, and ZATCA refuses a note without one.'),
+        _('Write the reason for the return: it goes on the credit note, and e-invoicing refuses a note without one.'),
         ReturnReasonMissing,
         title=_('Return/Debit Reason'),
     )
@@ -75,14 +75,14 @@ def supply(doctype: str, name: str, reason: str | None) -> None:
     reason = cstr(reason).strip()[:MOST]
     if not reason:
         frappe.throw(
-            _('{0} has no reason, and ZATCA refuses a note without one. Write the reason, then send it again.').format(name),
+            _('{0} has no reason, and e-invoicing refuses a note without one. Write the reason, then send it again.').format(name),
             ReturnReasonMissing,
             title=_('Return/Debit Reason'),
         )
     doc = frappe.get_doc(doctype, name)
     doc.check_permission('submit')
     doc.db_set(FIELD, reason)
-    doc.add_comment('Info', _('Return reason added after ZATCA rejected the note: {0}').format(escape_html(reason)))
+    doc.add_comment('Info', _('Return reason added after e-invoicing rejected the note: {0}').format(escape_html(reason)))
 
 
 def notes_without_reason() -> list[dict]:
