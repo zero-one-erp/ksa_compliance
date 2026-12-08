@@ -17,12 +17,12 @@ from ksa_compliance.ksa_compliance.doctype.zatca_return_against_reference.zatca_
 from ksa_compliance import zatca_clock
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
-from frappe.utils import flt
+from frappe.utils import flt, rounded
 
 from .service import get_right_fieldname, update_result
 from .prepayment_invoice.prepayment_invoice_factory import prepayment_invoice_factory_create
 
-from .tax import create_tax_categories, create_allowance_charge, create_tax_total, reconcile_tax_total
+from .tax import create_tax_categories, create_allowance_charge, create_tax_total, payable_rounding, reconcile_tax_total
 
 
 class Einvoice:
@@ -94,15 +94,13 @@ class Einvoice:
         )
 
         if self.sales_invoice_doc.get('is_debit_note') or self.sales_invoice_doc.get('is_return'):
-            if self.sales_invoice_doc.doctype == 'Sales Invoice':
-                self.get_text_value(
-                    field_name='custom_return_reason',
-                    source_doc=self.sales_invoice_doc,
-                    xml_name='instruction_note',
-                    parent='invoice',
-                )
-            else:
-                self.set_value('invoice', 'instruction_note', 'Return of goods')
+            # The reason the person issuing the note gave (return_reason.py): never a text made up here
+            self.get_text_value(
+                field_name='custom_return_reason',
+                source_doc=self.sales_invoice_doc,
+                xml_name='instruction_note',
+                parent='invoice',
+            )
 
         self.get_text_value(
             field_name='mode_of_payment', source_doc=self.sales_invoice_doc, xml_name='PaymentNote', parent='invoice'
@@ -429,17 +427,13 @@ class Einvoice:
             self.result['invoice']['allowance_total_amount'] = 0
             self.additional_fields_doc.fatoora_invoice_discount_amount = 0
             return
-        discount_amount = abs(self.sales_invoice_doc.discount_amount)
-        if self.sales_invoice_doc.apply_discount_on != 'Grand Total' or discount_amount == 0:
-            self.additional_fields_doc.fatoora_invoice_discount_amount = discount_amount
+        if not self.sales_invoice_doc.discount_amount:
+            self.additional_fields_doc.fatoora_invoice_discount_amount = 0
             return
 
-        applied_discount_percent = self.sales_invoice_doc.additional_discount_percentage
-        total_without_vat = self.result['invoice']['line_extension_amount']
-        tax_amount = abs(self.sales_invoice_doc.taxes[0].tax_amount)
-        if applied_discount_percent == 0:
-            applied_discount_percent = (discount_amount / (total_without_vat + tax_amount)) * 100
-        applied_discount_amount = total_without_vat * (applied_discount_percent / 100)
+        # The allowances the XML lists, added up (BR-CO-11), not the discount worked out a second time from its percent
+        allowances = self.result['invoice']['allowance_charge']
+        applied_discount_amount = rounded(sum(rounded(row.amount, 2) for row in allowances), 2)
         self.result['invoice']['allowance_total_amount'] = applied_discount_amount
         self.additional_fields_doc.fatoora_invoice_discount_amount = applied_discount_amount
 
@@ -953,7 +947,12 @@ class Einvoice:
         )
         rounding_adjustment = 0
         if self.sales_invoice_doc.doctype != 'Payment Entry':
-            rounding_adjustment = self.sales_invoice_doc.rounding_adjustment
+            rounding_adjustment = payable_rounding(
+                self.result['invoice']['grand_total'],
+                self.sales_invoice_doc.grand_total,
+                self.sales_invoice_doc.rounding_adjustment,
+                len(item_lines),
+            )
 
         self.result['invoice']['payable_amount'] = self.result['invoice']['grand_total'] + rounding_adjustment
         self.result['invoice']['rounding_adjustment'] = rounding_adjustment

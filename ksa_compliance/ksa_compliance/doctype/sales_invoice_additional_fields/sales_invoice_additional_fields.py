@@ -40,6 +40,7 @@ from ksa_compliance.ksa_compliance.doctype.zatca_precomputed_invoice.zatca_preco
 )
 from ksa_compliance.output_models.e_invoice_output_model import Einvoice
 from ksa_compliance.output_models.service import get_right_fieldname
+from ksa_compliance.return_reason import supply as supply_return_reason
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
 from ksa_compliance.zatca_api import ReportOrClearInvoiceError, ReportOrClearInvoiceResult, ZatcaSendMode
@@ -683,7 +684,8 @@ def download_xml(id: str):
 
 
 @frappe.whitelist()
-def fix_rejection(id: str):
+def fix_rejection(id: str, return_reason: str | None = None):
+    """``return_reason``: for a credit or debit note that has none (return_reason.supply); not read otherwise."""
     frappe.has_permission('Sales Invoice Additional Fields', throw=True)
 
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
@@ -712,6 +714,8 @@ def fix_rejection(id: str):
     settings = ZATCABusinessSettings.for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
     if not settings:
         fthrow(ft('Missing ZATCA business settings for sales invoice: $invoice', invoice=siaf.sales_invoice))
+
+    supply_return_reason(siaf.invoice_doctype, siaf.sales_invoice, return_reason)
 
     new_siaf = SalesInvoiceAdditionalFields.create_for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
     new_siaf.insert(ignore_permissions=True)

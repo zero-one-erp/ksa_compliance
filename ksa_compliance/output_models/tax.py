@@ -135,6 +135,23 @@ def reconcile_tax_total(tax_total: frappe._dict, document_tax: float, lines: int
     tax_total.tax_amount = rounded(sum(rounded(row.tax_amount, 2) for row in tax_total.tax_subtotal), 2)
 
 
+def payable_rounding(inclusive: float, grand_total: float, rounding_adjustment: float, lines: int) -> float:
+    """The XML's PayableRoundingAmount (BT-114): what takes its total with VAT to what the invoice charges (BR-CO-16).
+
+    On some discounted bills ERPNext's grand total is a halala off its own net total plus VAT (taxes_and_totals'
+    grand_total_diff; the ledger books it to the round-off account). The XML's total with VAT must be net plus VAT
+    (BR-CO-15), so it said 96.01 payable on a bill of 96.00 (ZR-2536). That halala is stated as rounding, beside the
+    invoice's own rounding to whole riyals. A return's amounts are negative and the XML's are not, so its rounding
+    changes sign with them. A larger difference is not rounding, and is not hidden here.
+    """
+    grand_total, rounding_adjustment = grand_total or 0.0, rounding_adjustment or 0.0
+    own = rounded(abs(grand_total + rounding_adjustment) - abs(grand_total), 2)
+    residue = rounded(abs(grand_total) - rounded(inclusive, 2), 2)
+    if abs(residue) > max(0.05, 0.01 * lines):
+        return own
+    return rounded(own + residue, 2)
+
+
 def _get_amounts(tax_category: TaxCategoryByItems) -> frappe._dict:
     taxable_amount = 0
     tax_amount = 0
