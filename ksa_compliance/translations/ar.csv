@@ -474,3 +474,7 @@ ZATCA asked to wait; the rest stays pending and is sent by the next run,طلبت
 Pause Automatic Sending,إيقاف الإرسال التلقائي مؤقتًا
 "While paused, simplified invoices are not sent automatically: the hourly and scheduled sending skip this company, and under Live they are held when issued. Standard invoices are still cleared when issued, and Send Now still sends.",أثناء الإيقاف المؤقت لا تُرسل الفواتير المبسطة تلقائيًا: يتخطى الإرسال كل ساعة والإرسال المجدول هذه الشركة، وفي الوضع المباشر تُحتجز عند إصدارها. تُعتمد الفواتير القياسية عند إصدارها كما هي، ويظل «إرسال الآن» يرسل.
 ZATCA refused the certificate or secret (HTTP {0}). Renew the certificate or fix the secret in the ZATCA settings; the invoice stays pending and will be sent again.,رفضت زاتكا الشهادة أو السر (HTTP {0}). جدّد الشهادة أو صحّح السر في إعدادات زاتكا؛ تبقى الفاتورة معلّقة وسيُعاد إرسالها.
+Write the reason for this credit or debit note: ZATCA refuses a note without one.,اكتب سبب هذا الإشعار الدائن أو المدين: ترفض الهيئة أي إشعار بلا سبب.
+"Write the reason for the return: it goes on the credit note, and ZATCA refuses a note without one.",اكتب سبب الإرجاع: يُكتب في الإشعار الدائن، وترفض الهيئة أي إشعار بلا سبب.
+"{0} has no reason, and ZATCA refuses a note without one. Write the reason, then send it again.",الإشعار {0} بلا سبب، وترفض الهيئة أي إشعار بلا سبب. اكتب السبب ثم أعد إرساله.
+Return reason added after ZATCA rejected the note: {0},أُضيف سبب الإرجاع بعد أن رفضت الهيئة الإشعار: {0}
