@@ -52,6 +52,11 @@ class TestRestaurantBillXml(ZeroneSiteTestCase):
         other company's defaults: the local CI's per-app site has erpnext, payments and ksa_compliance only.
         """
         from erpnext.accounts.utils import get_fiscal_year
+        from erpnext.setup.setup_wizard.operations.install_fixtures import install
+
+        # A site whose setup wizard never ran has no root groups and no «Transit» warehouse type, which a company needs.
+        if not frappe.db.exists('Warehouse Type', 'Transit'):
+            install('Saudi Arabia')
 
         company = frappe.get_doc({'doctype': 'Company', 'company_name': token + ' Co',
                                   'abbr': 'Z' + token[-6:].upper(), 'country': 'Saudi Arabia',

@@ -53,7 +53,7 @@ class BillCase(ZeroneSiteTestCase):
         group = self.new(doctype='Customer Group', customer_group_name=token,
                          parent_customer_group=self.root('Customer Group')).name
         territory = self.new(doctype='Territory', territory_name=token, parent_territory=self.root('Territory')).name
-        self.customer = self.new(doctype='Customer', customer_name=token, customer_type='Individual',
+        self.customer = self.new(doctype='Customer', customer_name=token + ' guest', customer_type='Individual',
                                  customer_group=group, territory=territory).name
         address = self.new(doctype='Address', address_title=self.company, address_line1='Test St', city='Riyadh',
                            country='Saudi Arabia', pincode='12345',
@@ -185,7 +185,8 @@ class TestReturnReason(BillCase):
         self.assertTrue(frappe.get_meta('POS Invoice').has_field('custom_return_reason'))
         note = self.give_back(self.sell([('food', 1, 32)]), REASON)
         note.doctype = 'POS Invoice'
-        with mock.patch('ksa_compliance.output_models.e_invoice_output_model.frappe.get_doc', return_value=note):
+        real = frappe.get_doc
+        with mock.patch.object(frappe, 'get_doc', side_effect=lambda *a, **k: note if a[:1] == ('POS Invoice',) else real(*a, **k)):
             xml = self.xml(note)
         self.assertIn(f'<cbc:InstructionNote>{REASON}</cbc:InstructionNote>', xml)
         self.assertNotIn('Return of goods', xml)
