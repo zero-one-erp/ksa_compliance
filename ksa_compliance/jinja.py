@@ -1,7 +1,5 @@
 import base64
-import datetime
 import json
-from zoneinfo import ZoneInfo
 from base64 import b64encode
 from io import BytesIO
 from typing import cast, TypedDict, Iterable, Callable, TypeVar, Optional
@@ -13,7 +11,8 @@ import frappe
 from erpnext.accounts.doctype.pos_invoice.pos_invoice import POSInvoice
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.setup.doctype.branch.branch import Branch
-from frappe.utils.data import get_system_timezone, get_time, getdate
+from frappe.utils.data import get_time, getdate
+from ksa_compliance import zatca_clock
 from ksa_compliance.ksa_compliance.doctype.zatca_business_settings.zatca_business_settings import ZATCABusinessSettings
 from ksa_compliance.ksa_compliance.doctype.zatca_phase_1_business_settings.zatca_phase_1_business_settings import (
     ZATCAPhase1BusinessSettings,
@@ -113,18 +112,13 @@ def _encode_input(input: str, tag: list[int]) -> str:
 
 def _format_date(date: str, time: str) -> str:
     """
-    Format date & time into UTC format something like : " 2021-12-13T10:39:15Z"
+    QR tag 3: the posting moment in Saudi time, «2026-12-08T02:12:00», without «Z» (zatca_clock, D-20261208-1).
 
-    The posting date and time are the site's local time (System Settings' time zone). A naive datetime's
-    astimezone() reads it in the server process's zone instead, which put a Riyadh 12:00 sale at 12:00Z in a
-    UTC container, three hours late.
+    The posting date and time are the site's local time (System Settings' time zone). Until v0.61.15 this wrote
+    the moment in UTC with «Z»; ZATCA's app shows tag 3's clock as written, so a 02:12 Riyadh sale read 23:12 the
+    day before. ZATCA: «no you should not add the 'Z' when using local timestamp in QR Barcode».
     """
-    posting_date = getdate(date)
-    time = get_time(time)
-    combined_datetime = datetime.datetime.combine(posting_date, time, tzinfo=ZoneInfo(get_system_timezone()))
-    combined_utc = combined_datetime.astimezone(datetime.timezone.utc)
-    time_stamp = combined_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
-    return time_stamp
+    return zatca_clock.qr_timestamp(getdate(date), get_time(time), zatca_clock.site_zone())
 
 
 def _generate_qrcode(data: str) -> str | None:

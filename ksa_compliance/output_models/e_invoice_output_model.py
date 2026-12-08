@@ -14,6 +14,7 @@ from ksa_compliance.ksa_compliance.doctype.zatca_business_settings.zatca_busines
 from ksa_compliance.ksa_compliance.doctype.zatca_return_against_reference.zatca_return_against_reference import (
     ZATCAReturnAgainstReference,
 )
+from ksa_compliance import zatca_clock
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
 from frappe.utils import flt
@@ -757,6 +758,20 @@ class Einvoice:
                 item_data['allowance_charge_reason_code'] = zatca_discount_reason.code
             item_lines.append(frappe._dict(item_data))
 
+    def set_issue_date_time(self) -> None:
+        """IssueDate and IssueTime: the posting moment in Saudi time (AST; BR-KSA-70: «hh:mm:ss for time expressed in
+        AST»), converted from the site's zone (zatca_clock, D-20261208-1). The QR's tag 3 is built from these two."""
+        doc = self.sales_invoice_doc
+        posting_date = doc.get('posting_date')
+        posting_time = doc.get(get_right_fieldname('posting_time', doc.doctype))
+        if not posting_date:
+            return
+        issue_date, issue_time = zatca_clock.issue_date_time(posting_date, posting_time, zatca_clock.site_zone())
+        invoice = self.result.setdefault('invoice', {})
+        invoice['issue_date'] = issue_date
+        if posting_time:
+            invoice['issue_time'] = issue_time
+
     def get_e_invoice_details(self, invoice_type: str):
         is_standard = invoice_type == 'Standard'
 
@@ -766,13 +781,7 @@ class Einvoice:
 
         self.get_text_value(field_name='uuid', source_doc=self.additional_fields_doc, xml_name='uuid', parent='invoice')
 
-        self.get_date_value(
-            field_name='posting_date', source_doc=self.sales_invoice_doc, xml_name='issue_date', parent='invoice'
-        )
-
-        self.get_time_value(
-            field_name='posting_time', source_doc=self.sales_invoice_doc, xml_name='issue_time', parent='invoice'
-        )
+        self.set_issue_date_time()
 
         if is_standard:
             # TODO: Review this with business and finalize
