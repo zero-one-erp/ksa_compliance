@@ -37,7 +37,13 @@ class TestIssueDateTime(TestCase):
     """The XML's IssueDate/IssueTime (BR-KSA-70: «hh:mm:ss for time expressed in AST») are Saudi time."""
 
     def _issue(self, zone, **doc):
-        from ksa_compliance.output_models.e_invoice_output_model import Einvoice
+        # Through the doctype module, the order the app loads them in: e_invoice_output_model imports it back
+        # (a circular import that only works from this side).
+        from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields import (
+            sales_invoice_additional_fields,
+        )
+
+        Einvoice = sales_invoice_additional_fields.Einvoice
 
         model = Einvoice.__new__(Einvoice)
         model.result = {'invoice': {'id': 'X'}}
