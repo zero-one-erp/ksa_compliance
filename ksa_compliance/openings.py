@@ -196,7 +196,8 @@ def accepted_by_zatca(company: str | None = None, from_date=None, to_date=None) 
     documents, vat = frappe.db.sql(
         f"""select count(*), sum(inv.base_total_taxes_and_charges)
             from `tabSales Invoice` inv left join `tabSales Invoice` opening on opening.name = inv.return_against
-            where inv.docstatus = 1 and (inv.is_opening = 'Yes' or opening.is_opening = 'Yes')
+            where inv.docstatus = 1 and (inv.is_opening = 'Yes'
+                    or (opening.is_opening = 'Yes' and (inv.is_return = 1 or inv.is_debit_note = 1)))
                 and (%(company)s is null or inv.company = %(company)s)
                 and (%(from_date)s is null or inv.posting_date >= %(from_date)s)
                 and (%(to_date)s is null or inv.posting_date <= %(to_date)s)
@@ -210,9 +211,13 @@ def accepted_by_zatca(company: str | None = None, from_date=None, to_date=None) 
 
 def never_sent_sql(inv: str) -> str:
     """`kept_from_zatca` as SQL on `inv` (a table of INVOICES), for a list of invoices with no record. A note goes by the
-    opening it returns, and without one by its own mark; its extra references are not read. Needs %(doctype)s and
+    opening it returns, and without one by its own mark; its extra references are not read. An ordinary invoice can keep
+    a `return_against` («Is Debit Note» ticked, then not), so the note's own flag counts. Needs %(doctype)s and
     %(accepted)s (SENT_STATUSES)."""
-    under = f"from {inv} opening where opening.name = {inv}.return_against and opening.is_opening = 'Yes'"
+    note = f'{inv}.is_return = 1'
+    if inv == '`tabSales Invoice`':  # a POS Invoice has no debit note
+        note = f'({note} or {inv}.is_debit_note = 1)'
+    under = f"from {inv} opening where {note} and opening.name = {inv}.return_against and opening.is_opening = 'Yes'"
     return f"""(case when exists (select 1 {under}) then not exists (select 1 {under}
             and exists (select 1 from `tab{RECORD}` had where had.sales_invoice = opening.name
                 and had.invoice_doctype = %(doctype)s and had.integration_status in %(accepted)s))
