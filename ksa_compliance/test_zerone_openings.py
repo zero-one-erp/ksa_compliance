@@ -106,6 +106,10 @@ class OpeningCase(BillCase):
         note.flags.dont_auto_add_taxes = True
         return note
 
+    def name_the_opening(self, sale, opening):
+        """«Is Debit Note» ticked, `opening` chosen, then unticked: ERPNext keeps the link, and `sale` is still a sale."""
+        frappe.db.set_value('Sales Invoice', sale.name, 'return_against', opening.name)
+
     def records(self, name):
         return frappe.db.count(SIAF, {'sales_invoice': name})
 
@@ -346,6 +350,7 @@ class TestNothingIsSent(OpeningCase):
         self.submitted_opening()
         self.record_of(waiting.name, 'Ready For Batch', 0)
         self.record_of(sale.name, 'Accepted', 1)
+        self.name_the_opening(sale, opening)
         self.assertEqual(count(), (0, 0))
         self.record_of(opening.name, 'Accepted', 1)
         self.assertEqual(count(), (1, 75))
@@ -384,6 +389,7 @@ class TestNothingIsSent(OpeningCase):
         plain, reported = self.submitted_opening(), self.submitted_before_the_lock()
         self.record_of(reported.name, 'Accepted', 1)
         sale = self.sell([('food', 1, 32)])
+        self.name_the_opening(sale, plain)
         # A note goes by the opening under it, with the mark or without: ZATCA has to hear of one on `reported`.
         kept, due = self.note_on(plain, is_opening='No'), self.note_on(reported)
         for note in (kept, due):
