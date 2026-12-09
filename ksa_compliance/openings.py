@@ -24,7 +24,7 @@ from urllib.parse import urlencode
 
 import frappe
 from frappe import _
-from frappe.utils import cint, escape_html, get_link_to_form, get_url_to_list
+from frappe.utils import cint, escape_html, flt, get_link_to_form, get_url_to_list
 
 from ksa_compliance.zatca_sending_rules import PENDING_STATUSES, SENT_STATUSES
 
@@ -182,6 +182,38 @@ def held_records(company: str | None = None) -> list[dict]:
             as_dict=True,
         )
         out += [{'doctype': doctype, **row} for row in rows if is_held(doctype, row.invoice)]
+    return out
+
+
+def accepted_by_zatca(company: str | None = None, from_date=None, to_date=None) -> dict:
+    """Read only, numbers only: the submitted openings, and notes on one, that ZATCA holds, by posting date.
+
+    The VAT papers (zerone_business, zerone_real_estate) leave both out of their totals and say so with these numbers.
+    For a whole site: bench --site <site> execute ksa_compliance.openings.accepted_by_zatca
+    """
+    out = {'documents': 0, 'vat': 0.0}
+    for doctype in INVOICES:
+        inv = f'`tab{doctype}`'
+        documents, vat = frappe.db.sql(
+            f"""select count(*), sum({inv}.base_total_taxes_and_charges)
+                from {inv} left join {inv} opening on opening.name = {inv}.return_against
+                where {inv}.docstatus = 1 and ({inv}.is_opening = 'Yes' or opening.is_opening = 'Yes')
+                    and (%(company)s is null or {inv}.company = %(company)s)
+                    and (%(from_date)s is null or {inv}.posting_date >= %(from_date)s)
+                    and (%(to_date)s is null or {inv}.posting_date <= %(to_date)s)
+                    and exists (select 1 from `tab{RECORD}` siaf where siaf.sales_invoice = {inv}.name
+                        and siaf.invoice_doctype = %(doctype)s and siaf.is_latest = 1
+                        and siaf.integration_status in %(sent)s)""",
+            {
+                'doctype': doctype,
+                'sent': tuple(SENT_STATUSES),
+                'company': company,
+                'from_date': from_date,
+                'to_date': to_date,
+            },
+        )[0]
+        out['documents'] += cint(documents)
+        out['vat'] += flt(vat)
     return out
 
 

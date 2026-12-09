@@ -9,6 +9,7 @@ from unittest import mock
 import frappe
 import requests
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
+from frappe.utils import add_days, flt
 
 from ksa_compliance import openings, zatca_cli, zatca_sending
 from ksa_compliance.background_jobs import sync_e_invoices
@@ -335,6 +336,27 @@ class TestNothingIsSent(OpeningCase):
         self.record_of(sale.name, 'Ready For Batch', 0)
         held = {row['invoice'] for row in openings.held_records(self.company)}
         self.assertEqual(held, {unmarked.name, listed.name})
+
+    def test_the_openings_zatca_holds_are_counted_for_the_vat_papers(self):
+        def count(**period):
+            found = openings.accepted_by_zatca(self.company, **period)
+            return found['documents'], flt(found['vat'], 2)
+
+        opening, waiting, sale = self.submitted_before_the_lock(), self.submitted_before_the_lock(), self.sell([('food', 1, 32)])
+        self.submitted_opening()
+        self.record_of(waiting.name, 'Ready For Batch', 0)
+        self.record_of(sale.name, 'Accepted', 1)
+        self.assertEqual(count(), (0, 0))
+        self.record_of(opening.name, 'Accepted', 1)
+        self.assertEqual(count(), (1, 75))
+        note = self.note_on(opening, is_opening='No').insert(ignore_permissions=True)
+        note.submit()
+        self.record_of(note.name, 'Accepted with warnings', 1)
+        self.assertEqual(count(), (2, 0), 'the note takes its VAT back')
+        day = opening.posting_date
+        self.assertEqual(count(from_date=day, to_date=day), (2, 0))
+        self.assertEqual(count(from_date=add_days(day, 1)), (0, 0))
+        self.assertEqual(count(to_date=add_days(day, -1)), (0, 0))
 
     def test_the_sending_list_counts_a_held_record_apart_from_the_waiting_ones(self):
         opening, sale = self.submitted_before_the_lock(), self.sell([('food', 1, 32)])
