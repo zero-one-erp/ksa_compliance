@@ -357,6 +357,14 @@ class TestNothingIsSent(OpeningCase):
         self.assertEqual(count(from_date=day, to_date=day), (2, 0))
         self.assertEqual(count(from_date=add_days(day, 1)), (0, 0))
         self.assertEqual(count(to_date=add_days(day, -1)), (0, 0))
+        # The papers read no POS Invoice: its consolidated Sales Invoice, without the mark, is already in their totals.
+        till = frappe.new_doc('POS Invoice')
+        till.update({'name': 'ZO-POS-OPENING', 'company': self.company, 'is_opening': 'Yes', 'docstatus': 1,
+                     'posting_date': day, 'base_total_taxes_and_charges': 30})
+        till.db_insert()
+        record = self.record_of(till.name, 'Accepted', 1)
+        frappe.db.set_value(SIAF, record, 'invoice_doctype', 'POS Invoice')
+        self.assertEqual(count(), (2, 0))
 
     def test_the_sending_list_counts_a_held_record_apart_from_the_waiting_ones(self):
         opening, sale = self.submitted_before_the_lock(), self.sell([('food', 1, 32)])
@@ -376,7 +384,13 @@ class TestNothingIsSent(OpeningCase):
         plain, reported = self.submitted_opening(), self.submitted_before_the_lock()
         self.record_of(reported.name, 'Accepted', 1)
         sale = self.sell([('food', 1, 32)])
+        # A note goes by the opening under it, with the mark or without: ZATCA has to hear of one on `reported`.
+        kept, due = self.note_on(plain, is_opening='No'), self.note_on(reported)
+        for note in (kept, due):
+            note.insert(ignore_permissions=True).submit()
         self.phase_2()
         listed = {row['invoice'] for row in zatca_sending.get_sending_status(company=self.company)['data']}
-        self.assertEqual(listed, {reported.name, sale.name})
-        self.assertNotIn(plain.name, listed)
+        self.assertEqual(listed, {reported.name, sale.name, due.name})
+        names = [doc.name for doc in (plain, reported, sale, kept, due)]
+        self.assertEqual(openings.never_sent('Sales Invoice', names), {plain.name, reported.name, kept.name})
+        self.assertEqual(openings.never_sent('Sales Invoice', []), set())
