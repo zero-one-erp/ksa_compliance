@@ -336,6 +336,20 @@ class TestNothingIsSent(OpeningCase):
         held = {row['invoice'] for row in openings.held_records(self.company)}
         self.assertEqual(held, {unmarked.name, listed.name})
 
+    def test_the_sending_list_counts_a_held_record_apart_from_the_waiting_ones(self):
+        opening, sale = self.submitted_before_the_lock(), self.sell([('food', 1, 32)])
+        for doc in (opening, sale):
+            self.record_of(doc.name, 'Ready For Batch', 0)
+        self.phase_2()
+        status = zatca_sending.get_sending_status(company=self.company)
+        self.assertEqual(status['counts'], {'sent': 0, 'not_sent': 1, 'failed': 0})
+        self.assertEqual((status['held'], status['total']), (1, 2))
+        groups = {row['invoice']: row['status_group'] for row in status['data']}
+        self.assertEqual(groups, {opening.name: 'held', sale.name: 'not_sent'})
+        for group, doc in (('held', opening), ('not_sent', sale)):
+            status = zatca_sending.get_sending_status(company=self.company, status_group=group)
+            self.assertEqual(([row['invoice'] for row in status['data']], status['total']), ([doc.name], 1))
+
     def test_the_sending_list_leaves_out_an_opening_with_no_record(self):
         plain, reported = self.submitted_opening(), self.submitted_before_the_lock()
         self.record_of(reported.name, 'Accepted', 1)
