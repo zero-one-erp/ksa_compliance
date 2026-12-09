@@ -34,6 +34,8 @@ ALL_DUE_LIMIT = 1000
 # with write on that company's settings
 SENDING_MANAGER_ROLES = ('System Manager',)
 MAX_PAGE_LENGTH = 500
+# The sending list's group of records that wait but are never sent (openings.py), apart from rules.STATUS_GROUPS
+HELD = 'held'
 SEND_LOCK_SECONDS = 300  # well above the API timeout (30 s) and the signing-free submit path
 ALERT_ROLES = ('Accounts Manager', 'System Manager')
 
@@ -573,7 +575,8 @@ def get_sending_status(
 ) -> dict:
     """Read-only, paginated list of submitted invoices with their ZATCA status, for the sending report.
 
-    status_group: 'sent' | 'not_sent' | 'failed' | None (all). invoice_type: 'Standard' | 'Simplified' | None.
+    status_group: 'sent' | 'not_sent' | 'failed' | 'held' | None (all). invoice_type: 'Standard' | 'Simplified' | None.
+    `held`: how many wait but are never sent (an opening balance, or a note on one; openings.py). They are in no count.
     near_deadline: truthy to list only pending simplified invoices at or past the alert threshold (the rows whose
     `near_deadline` is true); the counts and total follow it.
     integration_status: one stored status ('Resend', ...), a list or a JSON list of them. attempted: 1 for invoices
@@ -586,7 +589,7 @@ def get_sending_status(
     """
     if invoice_doctype not in INVOICE_DOCTYPES:
         frappe.throw(_('Unsupported invoice type: {0}').format(invoice_doctype))
-    if status_group and status_group not in rules.STATUS_GROUPS:
+    if status_group and status_group not in (*rules.STATUS_GROUPS, HELD):
         frappe.throw(_('Unknown status group: {0}').format(status_group))
     if invoice_type and invoice_type not in ('Standard', 'Simplified'):
         frappe.throw(_('Unknown invoice type: {0}').format(invoice_type))
@@ -619,6 +622,7 @@ def get_sending_status(
         'data': [],
         'total': 0,
         'counts': {g: 0 for g in rules.STATUS_GROUPS},
+        'held': 0,
         'near_deadline': 0,
         'start': start,
         'page_length': page_length,
@@ -664,6 +668,8 @@ def get_sending_status(
         f'and siaf.invoice_doctype = %(doctype)s and siaf.is_latest = 1'
     )
     group_sql = {g: _group_condition(g) for g in rules.STATUS_GROUPS}
+    group_sql['not_sent'] = f'({group_sql["not_sent"]} and {inv}.name not in %(held)s)'
+    group_sql[HELD] = f'{inv}.name in %(held)s'
     where = ' and '.join(base) + match
 
     counts_row = frappe.db.sql(
@@ -673,10 +679,11 @@ def get_sending_status(
         values,
         as_dict=True,
     )[0]
-    counts = {g: cint(counts_row.get(g)) for g in rules.STATUS_GROUPS}
+    counts = {g: cint(counts_row.get(g)) for g in group_sql}
 
     page_where = where + (f' and {group_sql[status_group]}' if status_group else '')
     total = counts[status_group] if status_group else sum(counts.values())
+    held_count = counts.pop(HELD)
     rows = frappe.db.sql(
         f"""select {inv}.name as invoice, {inv}.company, {col['customer']} as customer,
                 {col['customer_name']} as customer_name, {inv}.posting_date, {col['posting_time']} as posting_time,
@@ -695,6 +702,7 @@ def get_sending_status(
         'data': data,
         'total': total,
         'counts': counts,
+        'held': held_count,
         'near_deadline': _count_near_deadline(invoice_doctype, companies, customer, match, now),
         'start': start,
         'page_length': page_length,
@@ -771,12 +779,12 @@ def _held(invoice_doctype: str) -> tuple[str, ...]:
 def _status_row(row, invoice_doctype: str, now: datetime.datetime, held: tuple[str, ...] = ()) -> dict:
     has_siaf = bool(row.siaf)
     is_held = row.invoice in held
-    group = rules.status_group(row.integration_status, has_siaf)
+    group = HELD if is_held else rules.status_group(row.integration_status, has_siaf)
     invoice_type = None
     if has_siaf and row.invoice_type_transaction:
         invoice_type = 'Standard' if rules.is_standard_transaction(row.invoice_type_transaction) else 'Simplified'
     issued_at = _issued_at(row.posting_date, row.posting_time)
-    pending_simplified = group == 'not_sent' and invoice_type == 'Simplified' and not is_held
+    pending_simplified = group == 'not_sent' and invoice_type == 'Simplified'
     return {
         'invoice': row.invoice,
         'invoice_doctype': invoice_doctype,
