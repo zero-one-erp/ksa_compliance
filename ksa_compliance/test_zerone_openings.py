@@ -322,6 +322,20 @@ class TestNothingIsSent(OpeningCase):
         settings_module.revoke_business_settings(settings.name, self.company)
         self.assertEqual(frappe.db.get_value(SETTINGS, settings.name, 'status'), 'Revoked')
 
+    def test_held_records_finds_a_waiting_note_by_the_opening_under_it(self):
+        opening, sale = self.submitted_opening(), self.sell([('food', 2, 32)])
+        unmarked = self.note_on(opening, is_opening='No').insert(ignore_permissions=True)
+        listed = self.give_back(sale, REASON)
+        listed.append('custom_return_against_additional_references', {'sales_invoice': opening.name})
+        listed.save(ignore_permissions=True)
+        for note in (unmarked, listed):
+            with mock.patch.object(openings, 'refuse_tax_rows'):
+                note.submit()
+            self.record_of(note.name, 'Ready For Batch', 0)
+        self.record_of(sale.name, 'Ready For Batch', 0)
+        held = {row['invoice'] for row in openings.held_records(self.company)}
+        self.assertEqual(held, {unmarked.name, listed.name})
+
     def test_the_sending_list_leaves_out_an_opening_with_no_record(self):
         plain, reported = self.submitted_opening(), self.submitted_before_the_lock()
         self.record_of(reported.name, 'Accepted', 1)

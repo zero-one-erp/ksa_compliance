@@ -164,9 +164,12 @@ def held_records(company: str | None = None) -> list[dict]:
         # Only these can be held; held_records then asks the rule itself.
         maybe = f"ifnull({inv}.is_opening, 'No') = 'Yes'"
         if doctype != 'Payment Entry':
-            maybe += f' or {inv}.is_return = 1'
-        if doctype == 'Sales Invoice':
-            maybe += f' or {inv}.is_debit_note = 1'
+            # A note on an opening: the invoice it returns, or one of its extra references (_openings_under)
+            maybe += f""" or exists (select 1 from {inv} opening
+                    where opening.name = {inv}.return_against and opening.is_opening = 'Yes')
+                or exists (select 1 from `tabZATCA Return Against Reference` ref
+                    join {inv} opening on opening.name = ref.sales_invoice and opening.is_opening = 'Yes'
+                    where ref.parent = {inv}.name and ref.parenttype = %(doctype)s)"""
         rows = frappe.db.sql(
             f"""select {inv}.name as invoice, {inv}.company, {inv}.posting_date, siaf.name as record,
                     siaf.integration_status as status, siaf.last_attempt
@@ -192,7 +195,7 @@ def refuse_drafts(company: str) -> None:
     named = [get_link_to_form(doctype, name) for doctype, names in drafts.items() for name in names][:NAMED]
     frappe.throw(
         _(
-            'E-invoicing cannot be switched on yet. Opening invoices still in draft for {0}: {1}. Submit or delete them first. They are in the list {2}. The first ones: {3}'
+            'E-invoicing cannot be switched on yet. Opening invoices still in draft for {0}: {1}. Submit them first; ZerOne support helps with one that cannot be submitted or is not needed. They are in the list {2}. The first ones: {3}'
         ).format(escape_html(company), sum(map(len, drafts.values())), ', '.join(lists), ', '.join(named)),
         OpeningDraftsLeft,
         title=_('Opening invoices in draft'),
