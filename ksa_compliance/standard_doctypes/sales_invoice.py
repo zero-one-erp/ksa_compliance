@@ -9,7 +9,7 @@ from erpnext.selling.doctype.customer.customer import Customer
 from frappe import _
 from frappe.utils import cint
 
-from ksa_compliance import logger
+from ksa_compliance import logger, openings
 from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields.sales_invoice_additional_fields import (
     SalesInvoiceAdditionalFields,
     is_b2b_customer,
@@ -41,6 +41,10 @@ def clear_additional_fields_ignore_list() -> None:
 
 
 def create_sales_invoice_additional_fields_doctype(self: SalesInvoice | POSInvoice, method):
+    if openings.kept_from_zatca(self):
+        logger.info(f"Skipping additional fields for {self.name} because it's an opening balance or a note on one")
+        return
+
     if self.doctype == 'Sales Invoice' and not _should_enable_zatca_for_invoice(self.name):
         logger.info(f"Skipping additional fields for {self.name} because it's before start date")
         return
@@ -132,6 +136,7 @@ def validate_sales_invoice(self: SalesInvoice | POSInvoice, method) -> None:
     is_phase_2_enabled_for_company = ZATCABusinessSettings.is_enabled_for_company(self.company)
     if ZATCAPhase1BusinessSettings.is_enabled_for_company(self.company) or is_phase_2_enabled_for_company:
         if len(self.taxes) == 0:
+            openings.refuse_untaxed(self)
             frappe.msgprint(
                 msg=_('Please include tax rate in Sales Taxes and Charges Table'),
                 title=_('Validation Error'),
