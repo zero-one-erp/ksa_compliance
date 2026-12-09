@@ -638,8 +638,9 @@ def get_sending_status(
     held = _held(invoice_doctype)
     values['held'] = held
     if invoice_doctype != 'Payment Entry':
-        # An opening balance is never sent (openings.py): with no record it is not «not sent»
-        base.append(f"(siaf.name is not null or ifnull({inv}.is_opening, 'No') != 'Yes')")
+        # An opening balance, or a note on one, is never sent (openings.py): with no record it is not «not sent»
+        base.append(f'(siaf.name is not null or not {openings.never_sent_sql(inv)})')
+        values['accepted'] = tuple(rules.SENT_STATUSES)
     if from_date:
         base.append(f'{inv}.posting_date >= %(from_date)s')
         values['from_date'] = getdate(from_date)

@@ -189,32 +189,46 @@ def accepted_by_zatca(company: str | None = None, from_date=None, to_date=None) 
     """Read only, numbers only: the submitted openings, and notes on one, that ZATCA holds, by posting date.
 
     The VAT papers (zerone_business, zerone_real_estate) leave both out of their totals and say so with these numbers.
-    For a whole site: bench --site <site> execute ksa_compliance.openings.accepted_by_zatca
+    They read no POS Invoice, so neither does this: its consolidated Sales Invoice, without the mark, is in their totals.
+    It checks no permission, and with no company it counts the whole site:
+    bench --site <site> execute ksa_compliance.openings.accepted_by_zatca
     """
-    out = {'documents': 0, 'vat': 0.0}
-    for doctype in INVOICES:
-        inv = f'`tab{doctype}`'
-        documents, vat = frappe.db.sql(
-            f"""select count(*), sum({inv}.base_total_taxes_and_charges)
-                from {inv} left join {inv} opening on opening.name = {inv}.return_against
-                where {inv}.docstatus = 1 and ({inv}.is_opening = 'Yes' or opening.is_opening = 'Yes')
-                    and (%(company)s is null or {inv}.company = %(company)s)
-                    and (%(from_date)s is null or {inv}.posting_date >= %(from_date)s)
-                    and (%(to_date)s is null or {inv}.posting_date <= %(to_date)s)
-                    and exists (select 1 from `tab{RECORD}` siaf where siaf.sales_invoice = {inv}.name
-                        and siaf.invoice_doctype = %(doctype)s and siaf.is_latest = 1
-                        and siaf.integration_status in %(sent)s)""",
-            {
-                'doctype': doctype,
-                'sent': tuple(SENT_STATUSES),
-                'company': company,
-                'from_date': from_date,
-                'to_date': to_date,
-            },
-        )[0]
-        out['documents'] += cint(documents)
-        out['vat'] += flt(vat)
-    return out
+    documents, vat = frappe.db.sql(
+        f"""select count(*), sum(inv.base_total_taxes_and_charges)
+            from `tabSales Invoice` inv left join `tabSales Invoice` opening on opening.name = inv.return_against
+            where inv.docstatus = 1 and (inv.is_opening = 'Yes' or opening.is_opening = 'Yes')
+                and (%(company)s is null or inv.company = %(company)s)
+                and (%(from_date)s is null or inv.posting_date >= %(from_date)s)
+                and (%(to_date)s is null or inv.posting_date <= %(to_date)s)
+                and exists (select 1 from `tab{RECORD}` siaf where siaf.sales_invoice = inv.name
+                    and siaf.invoice_doctype = 'Sales Invoice' and siaf.is_latest = 1
+                    and siaf.integration_status in %(sent)s)""",
+        {'sent': tuple(SENT_STATUSES), 'company': company, 'from_date': from_date, 'to_date': to_date},
+    )[0]
+    return {'documents': cint(documents), 'vat': flt(vat)}
+
+
+def never_sent_sql(inv: str) -> str:
+    """`kept_from_zatca` as SQL on `inv` (a table of INVOICES), for a list of invoices with no record. A note goes by the
+    opening it returns, and without one by its own mark; its extra references are not read. Needs %(doctype)s and
+    %(accepted)s (SENT_STATUSES)."""
+    under = f"from {inv} opening where opening.name = {inv}.return_against and opening.is_opening = 'Yes'"
+    return f"""(case when exists (select 1 {under}) then not exists (select 1 {under}
+            and exists (select 1 from `tab{RECORD}` had where had.sales_invoice = opening.name
+                and had.invoice_doctype = %(doctype)s and had.integration_status in %(accepted)s))
+        else ifnull({inv}.is_opening, 'No') = 'Yes' end)"""
+
+
+def never_sent(doctype: str, names: list[str]) -> set[str]:
+    """Those of `names` that are an opening or a note on one: with no record, none is missing. Checks no permission."""
+    if doctype not in INVOICES or not names:
+        return set()
+    inv = f'`tab{doctype}`'
+    rows = frappe.db.sql(
+        f'select {inv}.name from {inv} where {inv}.name in %(names)s and {never_sent_sql(inv)}',
+        {'names': tuple(names), 'doctype': doctype, 'accepted': tuple(SENT_STATUSES)},
+    )
+    return {name for (name,) in rows}
 
 
 def refuse_drafts(company: str) -> None:
