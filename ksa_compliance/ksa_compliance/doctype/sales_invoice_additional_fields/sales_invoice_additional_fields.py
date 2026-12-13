@@ -166,8 +166,11 @@ class SalesInvoiceAdditionalFields(Document):
         settings = self.flags.get('zatca_unit')
         if settings is None and self.business_settings:
             settings = cast(ZATCABusinessSettings, frappe.get_doc('ZATCA Business Settings', self.business_settings))
+            if settings.status != 'Active':
+                fthrow(_('The ZATCA unit {0} is not active, so it cannot sign {1}.').format(
+                    settings.name, self.sales_invoice))
         if settings is not None and company and settings.company != company:
-            fthrow(f'ZATCA business settings {settings.name} are not of the company of {self.sales_invoice}')
+            fthrow(_('The ZATCA unit {0} is not of the company of {1}.').format(settings.name, self.sales_invoice))
         if settings is None:
             settings = ZATCABusinessSettings.for_invoice(self.sales_invoice, self.invoice_doctype)
         if settings:

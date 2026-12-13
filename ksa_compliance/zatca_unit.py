@@ -7,13 +7,24 @@ it back from there, so a later change of the company's units or of a till's unit
 
 `chosen_unit` answers, in order:
   1. an invoice already prepared: the unit stored on it, while that unit is Active; a stored unit no longer Active
-     (revoked) gives None, so the caller falls back to the company's unit exactly as before this change;
+     (revoked), or none stored (prepared before K1), gives None: the company's unit, as before, never a hook's;
   2. a credit note: the unit that signed its original invoice, while Active (Dot, 13 Dec 2026: a return is signed
-     by its original's unit until ZATCA's sandbox shows a note may be signed by another unit);
+     by its original's unit until ZATCA's sandbox shows a note may be signed by another unit); an original prepared
+     with no unit stored, or by one revoked since, gives None (the company's unit);
   3. another app's choice, through the `zatca_unit_for_invoice` hook (zerone_business binds a till to a unit): each
      entry is a dotted path to `fn(invoice) -> unit name | None`, the last app's answer that is not empty wins, and an
      answer that is not an Active unit of the invoice's company is refused, never replaced by a guess;
-  4. None: the caller takes the company's one Active unit (ZATCABusinessSettings.for_company), as before.
+  4. None: the caller takes the company's default unit (ZATCABusinessSettings.for_company → `default_unit`). A second
+     unit (K2) signs only what steps 1-3 give it.
+
+The default unit (K2, Dot 13 Dec 2026, «a»): the Active unit marked `is_default_unit`, exactly one per company, never
+inferred from age or revoke order. The mark is set only:
+  - on the company's first unit, when it is made (and by the K2 patch on each company's one existing unit);
+  - on a unit made by «Create New» from the revoked default unit (`replaces_unit`), while no other Active unit holds
+    the mark: the store's unit renewed is still the store's default, because it names the unit it replaces;
+  - by `set_default_unit` (the platform owner's action, the cut-over tool), audited on both units.
+While Active units exist and none is the default (the default was revoked, its replacement not made yet), an invoice
+nothing chose is refused, never given to another unit.
 With one unit per company and no hook, every answer is that unit: behaviour is unchanged.
 """
 
@@ -21,6 +32,7 @@ from typing import Optional
 
 import frappe
 from frappe import _
+from frappe.utils import cint
 
 from ksa_compliance.throw import fthrow
 
@@ -30,6 +42,80 @@ HOOK = 'zatca_unit_for_invoice'
 NOTE_DOCTYPES = ('Sales Invoice', 'POS Invoice')
 
 NOT_AN_ACTIVE_UNIT = '{0} chose the ZATCA unit {1} for {2}, but it is not an active ZATCA unit of {3}.'
+NO_DEFAULT_UNIT = (
+    '{0} has active ZATCA units but none is its default unit, so an invoice that no till chose cannot be signed. '
+    'Create the replacement of the revoked default unit, or make one of its units the default.'
+)
+TWO_DEFAULT_UNITS = '{0} has more than one default ZATCA unit ({1}). Only one may be the default.'
+MARK_THE_DEFAULT_FIRST = (
+    '{0} has active ZATCA units and none is its default unit. Make one of them the default before adding another.'
+)
+MOVED_ONLY_BY_ITS_ACTION = 'The default ZATCA unit is changed only by its own action, which records who moved it.'
+NOT_ACTIVE_TO_BE_DEFAULT = 'The ZATCA unit {0} is not active, so it cannot be the default unit.'
+DEFAULT_MOVED = 'Default ZATCA unit of {0} moved from {1} to {2} by {3}'
+DEFAULT_CARRIED = 'Default ZATCA unit of {0}: carried from {1}, which this unit replaces'
+DEFAULT_SET = 'Default ZATCA unit of {0}: its first unit'
+
+
+def default_unit(company: str, strict: bool = True) -> Optional[str]:
+    """The company's default unit: its Active unit marked `is_default_unit`. A company that never had a mark (before
+    the K2 patch) and has one Active unit: that unit, as before K2. No Active unit: None. Active units without a default
+    (or two): refused, or None when not `strict` (a screen showing the units)."""
+    active = frappe.get_all(UNIT, filters={'company': company, 'status': 'Active'}, fields=['name', 'is_default_unit'])
+    marked = sorted(row.name for row in active if cint(row.is_default_unit))
+    if len(marked) == 1:
+        return marked[0]
+    if not active:
+        return None
+    if not marked and len(active) == 1 and not frappe.db.exists(UNIT, {'company': company, 'is_default_unit': 1}):
+        return active[0].name
+    if strict:
+        if marked:
+            fthrow(_(TWO_DEFAULT_UNITS).format(company, ', '.join(marked)))
+        fthrow(_(NO_DEFAULT_UNIT).format(company))
+    return None
+
+
+def settle_default_mark(doc, others) -> None:
+    """On every save of a unit, after the company row is locked and its other Active units read with a lock (`others`,
+    with `is_default_unit`): sets the mark of a new unit, and refuses a mark changed by a plain save or a second one."""
+    marked_elsewhere = [row.name for row in others if cint(row.is_default_unit)]
+    active = doc.status == 'Active'
+    if doc.is_new():
+        doc.is_default_unit = 1 if active and not marked_elsewhere and (
+            not others or _replaces_the_default(doc)) else 0
+        if active and not doc.is_default_unit and not marked_elsewhere:
+            fthrow(_(MARK_THE_DEFAULT_FIRST).format(doc.company))
+        return
+    if doc.has_value_changed('is_default_unit'):
+        fthrow(_(MOVED_ONLY_BY_ITS_ACTION))
+    if active and cint(doc.is_default_unit) and marked_elsewhere:
+        fthrow(_(TWO_DEFAULT_UNITS).format(doc.company, ', '.join([doc.name] + marked_elsewhere)))
+
+
+def _replaces_the_default(doc) -> bool:
+    """Whether the new unit was made by «Create New» from the company's revoked default unit."""
+    replaced = doc.get('replaces_unit')
+    return bool(replaced) and bool(frappe.db.exists(
+        UNIT, {'name': replaced, 'company': doc.company, 'status': 'Revoked', 'is_default_unit': 1}))
+
+
+def set_default_unit(unit: str) -> dict:
+    """Makes `unit` its company's default unit: the platform owner's action and the cut-over tool call this, never a
+    plain save. Not whitelisted: its callers check who may. Recorded on both units (who, when, from → to)."""
+    row = frappe.db.get_value(UNIT, unit, ['name', 'company', 'status'], as_dict=True)
+    if not row or row.status != 'Active':
+        fthrow(_(NOT_ACTIVE_TO_BE_DEFAULT).format(unit))
+    frappe.db.get_value('Company', row.company, 'name', for_update=True)
+    previous = [r[0] for r in frappe.db.get_values(
+        UNIT, {'company': row.company, 'is_default_unit': 1, 'name': ['!=', unit]}, 'name', for_update=True)]
+    for name in previous:
+        frappe.db.set_value(UNIT, name, 'is_default_unit', 0)
+    frappe.db.set_value(UNIT, unit, 'is_default_unit', 1)
+    note = DEFAULT_MOVED.format(row.company, ', '.join(previous) or '-', unit, frappe.session.user)
+    for name in previous + [unit]:
+        frappe.get_doc(UNIT, name).add_comment('Info', note)
+    return {'company': row.company, 'default_unit': unit, 'previous': previous}
 
 
 def stored_unit(doctype: str, name: str) -> Optional[str]:
@@ -44,6 +130,11 @@ def stored_unit(doctype: str, name: str) -> Optional[str]:
     )
 
 
+def is_prepared(doctype: str, name: str) -> bool:
+    """Whether additional fields were ever made for the invoice (its unit was chosen then, stored or not)."""
+    return bool(name) and bool(frappe.db.exists(SIAF, {'invoice_doctype': doctype, 'sales_invoice': name}))
+
+
 def is_active_unit(unit: Optional[str], company: str) -> bool:
     return bool(unit) and bool(frappe.db.exists(UNIT, {'name': unit, 'company': company, 'status': 'Active'}))
 
@@ -55,12 +146,16 @@ def chosen_unit(doctype: str, name: str, company: str, invoice=None) -> Optional
     stored = stored_unit(doctype, name)
     if stored:
         return stored if is_active_unit(stored, company) else None
+    if is_prepared(doctype, name):
+        return None  # prepared before K1 by the company's unit: it stays the company's
 
     original = _original_of(doctype, name, invoice)
     if original:
         unit = stored_unit(doctype, original)
         if unit:
             return unit if is_active_unit(unit, company) else None
+        if is_prepared(doctype, original):
+            return None
 
     hooks = frappe.get_hooks(HOOK) or []
     for path in reversed(hooks):
