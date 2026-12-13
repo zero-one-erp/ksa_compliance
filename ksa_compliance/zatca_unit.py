@@ -21,8 +21,12 @@ The default unit (K2, Dot 13 Dec 2026, «a»): the Active unit marked `is_defaul
 inferred from age or revoke order. The mark is set only:
   - on the company's first unit, when it is made (and by the K2 patch on each company's one existing unit);
   - on a unit made by «Create New» from the revoked default unit (`replaces_unit`), while no other Active unit holds
-    the mark: the store's unit renewed is still the store's default, because it names the unit it replaces;
-  - by `set_default_unit` (the platform owner's action, the cut-over tool), audited on both units.
+    the mark: the store's unit renewed is still the store's default, because it names the unit it replaces. Beside
+    another Active unit this is a move of the default, so only for whom `MAY_MOVE` allows; anyone else's is refused;
+  - by `set_default_unit` (the platform owner's action, the cut-over tool), audited on both units, only for whom
+    `MAY_MOVE` allows.
+`MAY_MOVE` (hook `zatca_may_move_default_unit`): an app says who may move the default (zerone_business: the platform
+owner only, never a System Manager). With none declared, nobody may.
 While Active units exist and none is the default (the default was revoked, its replacement not made yet), an invoice
 nothing chose is refused, never given to another unit.
 With one unit per company and no hook, every answer is that unit: behaviour is unchanged.
@@ -39,6 +43,7 @@ from ksa_compliance.throw import fthrow
 UNIT = 'ZATCA Business Settings'
 SIAF = 'Sales Invoice Additional Fields'
 HOOK = 'zatca_unit_for_invoice'
+MAY_MOVE = 'zatca_may_move_default_unit'
 NOTE_DOCTYPES = ('Sales Invoice', 'POS Invoice')
 
 NOT_AN_ACTIVE_UNIT = '{0} chose the ZATCA unit {1} for {2}, but it is not an active ZATCA unit of {3}.'
@@ -52,6 +57,7 @@ MARK_THE_DEFAULT_FIRST = (
 )
 MOVED_ONLY_BY_ITS_ACTION = 'The default ZATCA unit is changed only by its own action, which records who moved it.'
 NOT_ACTIVE_TO_BE_DEFAULT = 'The ZATCA unit {0} is not active, so it cannot be the default unit.'
+NOT_YOURS_TO_MOVE = 'Only the platform owner can move the default ZATCA unit of {0}, or make the replacement of its revoked default unit while another unit is active.'
 DEFAULT_MOVED = 'Default ZATCA unit of {0} moved from {1} to {2} by {3}'
 DEFAULT_CARRIED = 'Default ZATCA unit of {0}: carried from {1}, which this unit replaces'
 DEFAULT_SET = 'Default ZATCA unit of {0}: its first unit'
@@ -82,8 +88,10 @@ def settle_default_mark(doc, others) -> None:
     marked_elsewhere = [row.name for row in others if cint(row.is_default_unit)]
     active = doc.status == 'Active'
     if doc.is_new():
-        doc.is_default_unit = 1 if active and not marked_elsewhere and (
-            not others or _replaces_the_default(doc)) else 0
+        replaces = bool(others) and _replaces_the_default(doc)
+        if active and not marked_elsewhere and replaces and not may_move_default_unit():
+            fthrow(_(NOT_YOURS_TO_MOVE).format(doc.company))
+        doc.is_default_unit = 1 if active and not marked_elsewhere and (not others or replaces) else 0
         if active and not doc.is_default_unit and not marked_elsewhere:
             fthrow(_(MARK_THE_DEFAULT_FIRST).format(doc.company))
         return
@@ -100,10 +108,17 @@ def _replaces_the_default(doc) -> bool:
         UNIT, {'name': replaced, 'company': doc.company, 'status': 'Revoked', 'is_default_unit': 1}))
 
 
+def may_move_default_unit() -> bool:
+    """Whether the session may move a company's default unit: an app's `MAY_MOVE` hook says yes (none declared: no)."""
+    return any(frappe.get_attr(path)() for path in frappe.get_hooks(MAY_MOVE) or [])
+
+
 def set_default_unit(unit: str) -> dict:
     """Makes `unit` its company's default unit: the platform owner's action and the cut-over tool call this, never a
-    plain save. Not whitelisted: its callers check who may. Recorded on both units (who, when, from → to)."""
+    plain save. Not whitelisted, and refused unless `MAY_MOVE` allows. Recorded on both units (who, when, from → to)."""
     row = frappe.db.get_value(UNIT, unit, ['name', 'company', 'status'], as_dict=True)
+    if not may_move_default_unit():
+        fthrow(_(NOT_YOURS_TO_MOVE).format(row.company if row else unit))
     if not row or row.status != 'Active':
         fthrow(_(NOT_ACTIVE_TO_BE_DEFAULT).format(unit))
     frappe.db.get_value('Company', row.company, 'name', for_update=True)

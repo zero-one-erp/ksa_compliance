@@ -126,6 +126,9 @@ class DefaultUnit(_Base):
         namespace['ZATCABusinessSettings'] = SimpleNamespace(for_company=self.for_company)
         self.for_invoice = k1._compile(k1._class_function(ZBS_PY, 'ZATCABusinessSettings', 'for_invoice'), namespace)
         self.replaced = k1._compile(k1._function(ZBS_PY, '_name_the_replaced_unit'), {})
+        self.allowed = True  # the platform owner (zerone_business's hook answers is_platform_owner())
+        self.env.functions['business.may_move'] = lambda: self.allowed
+        self.env.hooks.setdefault('zatca_may_move_default_unit', []).append('business.may_move')
 
     def make(self, name, doc=None, **values):
         """A unit made as its save does: the clash check's locking read, then settle_default_mark; then inserted."""
@@ -194,6 +197,39 @@ class DefaultUnit(_Base):
         again = NewUnit(unit='SH2', replaces_unit='SHOP-1')  # Create New from SHOP-1 a second time
         self.make('SHOP-3', again)
         self.assertEqual(again.is_default_unit, 0)
+        self.assertEqual(self.for_company('Shop Co').name, 'SHOP-2')
+
+    def test_a_system_manager_cannot_take_the_mark_in_the_gap(self):
+        # ksa #22 delta review F: Create New (or an API insert naming replaces_unit) beside another Active unit moves
+        # the default, so only the platform owner may; anyone else's save is refused and nothing is made
+        self.make('SHOP-1')
+        self.make('REST-1')
+        self.db.set_value(ZBS, 'SHOP-1', 'status', 'Revoked')
+        self.allowed = False
+        with self.assertRaises(k1.ValidationError) as caught:
+            self.make('SHOP-2', NewUnit(unit='SHP', replaces_unit='SHOP-1'))
+        self.assertIn('Only the platform owner', str(caught.exception))
+        self.assertEqual(self.db.rows(ZBS, 'SHOP-2'), [])
+        with self.assertRaises(k1.ValidationError):
+            self.zu.set_default_unit('REST-1')
+        self.assertEqual([r.name for r in self.db.rows(ZBS, {'is_default_unit': 1})], ['SHOP-1'])
+        self.allowed = True
+        self.make('SHOP-2', NewUnit(unit='SHP', replaces_unit='SHOP-1'))
+        self.assertEqual(self.for_company('Shop Co').name, 'SHOP-2')
+
+    def test_with_no_app_to_say_who_may_nobody_moves_it(self):
+        self.env.hooks['zatca_may_move_default_unit'] = []
+        self.make('SHOP-1')
+        self.make('REST-1')
+        with self.assertRaises(k1.ValidationError):
+            self.zu.set_default_unit('REST-1')
+
+    def test_one_unit_renewed_needs_no_one_s_leave(self):
+        # A company with one unit (most): its Revoke → Create New is K's own renewal, as before; nothing is moved
+        self.allowed = False
+        self.make('SHOP-1')
+        self.db.set_value(ZBS, 'SHOP-1', 'status', 'Revoked')
+        self.make('SHOP-2', NewUnit(unit='SHP', replaces_unit='SHOP-1'))
         self.assertEqual(self.for_company('Shop Co').name, 'SHOP-2')
 
     def test_create_new_from_a_revoked_unit_that_was_not_the_default_takes_no_mark(self):
