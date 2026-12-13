@@ -299,12 +299,19 @@ class ZATCABusinessSettings(Document):
 
     @staticmethod
     def for_invoice(
-        invoice_id: str, doctype: Literal['Sales Invoice', 'POS Invoice', 'Payment Entry']
+        invoice_id: str, doctype: Literal['Sales Invoice', 'POS Invoice', 'Payment Entry'], invoice=None
     ) -> Optional['ZATCABusinessSettings']:
-        company_id = frappe.db.get_value(doctype, invoice_id, ['company'])
+        """The unit that signs the invoice: the one stored on it once prepared, else as ksa_compliance.zatca_unit
+        chooses, else the company's (as before). `invoice` is the document when the caller has it."""
+        from ksa_compliance.zatca_unit import chosen_unit
+
+        company_id = invoice.company if invoice is not None else frappe.db.get_value(doctype, invoice_id, ['company'])
         if not company_id:
             return None
 
+        unit = chosen_unit(doctype, invoice_id, company_id, invoice)
+        if unit:
+            return cast(ZATCABusinessSettings, frappe.get_doc('ZATCA Business Settings', unit))
         return ZATCABusinessSettings.for_company(company_id)
 
     @staticmethod

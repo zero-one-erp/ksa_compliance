@@ -119,6 +119,7 @@ def build_query(check_date: Optional[datetime.datetime], limit: int) -> QueryBui
             doctype.integration_status,
             doctype.invoice_type_transaction,
             doctype.precomputed_invoice,
+            doctype.business_settings,
         )
         .where((doctype.integration_status.isin(batch_status)) & (doctype.docstatus == 0) & (doctype.is_latest == 1))
     )

@@ -881,12 +881,15 @@ def _user_may_read_company(company: str, invoice_doctype: str, user: str | None 
 
 
 class ModeResolver:
-    """Resolves the company and sending mode of pending additional fields, caching per run."""
+    """Resolves the company and sending mode of pending additional fields, caching per run. A row's mode and pause
+    are its signing unit's (stored on it, `business_settings`, while Active); a row without one, its company's."""
 
     def __init__(self, now: Optional[datetime.datetime] = None):
         self.now = now or now_datetime()
         self._invoices: dict[tuple[str, str], frappe._dict] = {}
         self._modes: dict[str, str] = {}
+        self._unit_modes: dict[str, str] = {}
+        self._active_units: dict[tuple[str, str], bool] = {}
         self._devices: dict[str, str] = {}
 
     def _invoice(self, row) -> frappe._dict:
@@ -901,9 +904,23 @@ class ModeResolver:
     def company(self, row) -> Optional[str]:
         return self._invoice(row).get('company')
 
+    def unit(self, row) -> Optional[str]:
+        """The unit stored on the row while it is an Active unit of the row's company, else None (the company's)."""
+        stored, company = row.get('business_settings'), self.company(row)
+        if not stored or not company:
+            return None
+        if (stored, company) not in self._active_units:
+            self._active_units[(stored, company)] = bool(
+                frappe.db.exists(SETTINGS, {'name': stored, 'company': company, 'status': 'Active'})
+            )
+        return stored if self._active_units[(stored, company)] else None
+
     def paused(self, row) -> bool:
-        """Whether the row's company has paused its automatic sending. Read afresh for each row, not cached: a pause
-        set during a run holds from the next invoice on (the one being sent finishes)."""
+        """Whether the row's unit (else its company) has paused its automatic sending. Read afresh for each row, not
+        cached: a pause set during a run holds from the next invoice on (the one being sent finishes)."""
+        unit = self.unit(row)
+        if unit:
+            return bool(cint(frappe.db.get_value(SETTINGS, unit, 'sending_paused')))
         company = self.company(row)
         return bool(
             company and cint(frappe.db.get_value(SETTINGS, {'company': company, 'status': 'Active'}, 'sending_paused'))
@@ -922,6 +939,12 @@ class ModeResolver:
                     frappe.db.get_value('ZATCA EGS', {'unit_common_name': device}, 'sync_with_zatca')
                 )
             return self._devices[device]
+
+        unit = self.unit(row)
+        if unit:
+            if unit not in self._unit_modes:
+                self._unit_modes[unit] = rules.normalize_mode(frappe.db.get_value(SETTINGS, unit, 'sync_with_zatca'))
+            return self._unit_modes[unit]
 
         company = self.company(row)
         if company not in self._modes:
@@ -1045,7 +1068,7 @@ def find_near_deadline(now: datetime.datetime) -> list:
         )
         rows += frappe.db.sql(
             f"""select siaf.name as siaf, siaf.invoice_doctype, siaf.sales_invoice, siaf.precomputed_invoice,
-                    {inv}.name as invoice, {inv}.company, {issued} as issued_at
+                    siaf.business_settings, {inv}.name as invoice, {inv}.company, {issued} as issued_at
                 from `tab{SIAF}` siaf join {inv} on {inv}.name = siaf.sales_invoice
                 where siaf.invoice_doctype = {frappe.db.escape(doctype)} and siaf.is_latest = 1
                     and siaf.docstatus = 0 and ifnull(siaf.deadline_alert_sent, 0) = 0
