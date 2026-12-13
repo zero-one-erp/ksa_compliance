@@ -30,6 +30,16 @@ from ksa_compliance.invoice import InvoiceMode
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
 
+# One Active unit per company (ZerOne, 13 Dec 2026): a sale finds its unit by company alone (for_company), so a second
+# Active unit would sign invoices on either one and break both counter and previous-hash chains.
+ONE_ACTIVE_UNIT = (
+    '{0} already has active ZATCA Business Settings: {1}. A company can have only one; revoke {1} first, then create '
+    'the new one.'
+)
+TWO_ACTIVE_UNITS = (
+    '{0} has more than one active ZATCA Business Settings ({1}), so its invoices cannot be signed. Revoke all but one.'
+)
+
 
 class ZATCABusinessSettings(Document):
     # begin: auto-generated types
@@ -122,7 +132,26 @@ class ZATCABusinessSettings(Document):
         )
         invoice_counting_doc.insert(ignore_permissions=True)
 
+    def validate(self):
+        self.refuse_a_second_active_unit()
+
+    def refuse_a_second_active_unit(self) -> None:
+        """Runs on every save (form, API, import, the console): insert, and a change of status or company."""
+        if self.status != 'Active' or not self.company:
+            return
+        # The company row is locked first, so two saves at once cannot both find no other Active unit.
+        frappe.db.get_value('Company', self.company, 'name', for_update=True)
+        others = frappe.get_all(
+            'ZATCA Business Settings',
+            filters={'company': self.company, 'status': 'Active', 'name': ['!=', self.name or '']},
+            pluck='name',
+        )
+        if others:
+            fthrow(_(ONE_ACTIVE_UNIT).format(self.company, ', '.join(others)))
+
     def before_insert(self):
+        # Refused before any tax account or template below is made for it.
+        self.refuse_a_second_active_unit()
         if self.automatic_vat_account_configuration == 1:
             # Create Tax Account under Duties and Taxes Account
             tax_account_id = self.create_tax_account()
@@ -300,9 +329,13 @@ class ZATCABusinessSettings(Document):
 
     @staticmethod
     def for_company(company_id: str, include_revoked=False) -> Optional['ZATCABusinessSettings']:
-        business_settings_id = frappe.db.get_value(
-            'ZATCA Business Settings', filters={'company': company_id, 'status': 'Active'}
+        active = frappe.get_all(
+            'ZATCA Business Settings', filters={'company': company_id, 'status': 'Active'}, pluck='name', limit=2
         )
+        if len(active) > 1:
+            # Never pick one at random: each unit has its own counter and previous-hash chain.
+            fthrow(_(TWO_ACTIVE_UNITS).format(company_id, ', '.join(active)))
+        business_settings_id = active[0] if active else None
         if not business_settings_id and include_revoked:
             # frappe.db.exists doesn't order, so it could return the oldest revoked settings. We want the most
             # recent revoked settings instead

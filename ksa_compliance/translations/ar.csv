@@ -479,3 +479,5 @@ Write the reason for this credit or debit note: e-invoicing refuses a note witho
 "{0} has no reason, and e-invoicing refuses a note without one. Write the reason, then send it again.",الإشعار {0} بلا سبب، وترفض الهيئة أي إشعار بلا سبب. اكتب السبب ثم أعد إرساله.
 Return reason added after e-invoicing rejected the note: {0},أُضيف سبب الإرجاع بعد أن رفضت الهيئة الإشعار: {0}
 "This invoice takes a discount after VAT, so its e-invoice would state a wrong amount to pay. Untick «Is Cash or Non Trade Discount», then submit it again.",في هذه الفاتورة خصم بعد الضريبة، فتذكر فاتورتها الإلكترونية مبلغًا مستحقًا غير صحيح. أزل علامة «هل هو نقداً أم خصم غير تجاري؟» ثم اعتمدها من جديد.
+"{0} already has active ZATCA Business Settings: {1}. A company can have only one; revoke {1} first, then create the new one.",لدى {0} إعدادات فوترة إلكترونية نشطة: {1}. لا يكون للشركة إلا إعدادات نشطة واحدة؛ ألغِ {1} أولًا ثم أنشئ الجديدة.
+"{0} has more than one active ZATCA Business Settings ({1}), so its invoices cannot be signed. Revoke all but one.",لدى {0} أكثر من إعدادات فوترة إلكترونية نشطة ({1})، فلا يمكن توقيع فواتيرها. ألغِ كل الإعدادات النشطة إلا واحدة.
