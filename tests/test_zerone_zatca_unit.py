@@ -114,6 +114,11 @@ def stand_in():
     utils = ModuleType('frappe.utils')
     utils.cint = lambda v: int(float(v or 0))
     utils.now_datetime = utils.get_datetime = utils.get_time = utils.getdate = lambda v=None: v
+    # ksa_compliance.openings (#19) is imported by zatca_sending: the names it takes from frappe.utils.
+    utils.flt = lambda v, *a, **k: float(v or 0)
+    utils.escape_html = lambda text: text
+    utils.get_link_to_form = lambda doctype, name, label=None: label or name
+    utils.get_url_to_list = lambda doctype: f'/app/{doctype}'
     frappe.utils = utils
     logger_module = ModuleType('frappe.utils.logger')
     logger_module.get_logger = lambda *a, **k: logging.getLogger('zatca-test')

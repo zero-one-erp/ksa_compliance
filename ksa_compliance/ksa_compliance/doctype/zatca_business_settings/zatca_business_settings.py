@@ -140,6 +140,7 @@ class ZATCABusinessSettings(Document):
 
     def validate(self):
         self.refuse_a_clashing_unit()
+        self.refuse_drafts_on_switch_on()
 
     def refuse_a_clashing_unit(self) -> None:
         """A second Active unit of the company is allowed, never one with another Active unit's name or serial; the
@@ -166,7 +167,7 @@ class ZATCABusinessSettings(Document):
             if (other.company_unit or '').strip() == unit or (other.company_unit_serial or '').strip() == serial:
                 fthrow(_(UNIT_CLASH).format(self.company, other.name))
 
-    def validate(self):
+    def refuse_drafts_on_switch_on(self) -> None:
         # Switched on by this save: the database still holds the company as it was before it.
         if (
             self.status == 'Active'

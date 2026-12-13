@@ -392,6 +392,17 @@ class ClashingUnit(_Base):
             body = k1._class_function(ZBS_PY, 'ZATCABusinessSettings', name).body
             self.assertEqual(ast.unparse(body[0]), 'self.refuse_a_clashing_unit()', name)
 
+    def test_each_hook_is_defined_once_and_validate_keeps_the_openings_refusal(self):
+        # The 0.5.5 set merges #19 (openings) and #22 (this rule): each added its own `validate`, and a second def
+        # silently replaces the first, so the clash check above would not run on a save.
+        tree = ast.parse(ZBS_PY.read_text())
+        klass = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == 'ZATCABusinessSettings')
+        defined = [n.name for n in klass.body if isinstance(n, ast.FunctionDef)]
+        for name in ('validate', 'before_insert'):
+            self.assertEqual(defined.count(name), 1, name)
+        body = [ast.unparse(line) for line in k1._class_function(ZBS_PY, 'ZATCABusinessSettings', 'validate').body]
+        self.assertEqual(body, ['self.refuse_a_clashing_unit()', 'self.refuse_drafts_on_switch_on()'])
+
 
 class PauseAndDefaultUnitInSending(_Base):
     """zatca_sending as it is: the company's pause covers every unit; the manager check reads the default unit."""
