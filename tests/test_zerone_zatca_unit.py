@@ -122,7 +122,7 @@ def stand_in():
 
     class FakeZBS:
         @staticmethod
-        def for_company(company_id, include_revoked=False):
+        def for_company(company_id, include_revoked=False, strict=False):
             name = db.get_value(ZBS, {'company': company_id, 'status': 'Active'})
             return db.rows(ZBS, name)[0] if name else None
 

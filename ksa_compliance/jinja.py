@@ -132,17 +132,19 @@ def _generate_qrcode(data: str) -> str | None:
         return img_str
 
 
+def _company_unit_with_integration(company: str) -> Optional[str]:
+    """An invoice without a stored unit prints its company's default unit (K2), else its latest revoked one."""
+    settings = ZATCABusinessSettings.for_company(company, include_revoked=True)
+    return settings.name if settings and settings.enable_zatca_integration else None
+
+
 def get_phase_2_print_format_details(sales_invoice: SalesInvoice | POSInvoice) -> dict | None:
     # The seller printed is the unit that signed the invoice (stored on it); an invoice without one, the company's
     stored = zatca_unit.stored_unit(sales_invoice.doctype, sales_invoice.name)
     settings_id = (
         frappe.db.exists('ZATCA Business Settings', {'name': stored, 'enable_zatca_integration': True})
         if stored
-        else frappe.db.get_value(
-            'ZATCA Business Settings',
-            {'company': sales_invoice.company, 'enable_zatca_integration': True},
-            order_by='status asc, creation asc, name asc',  # the company's first Active unit (K2)
-        )
+        else _company_unit_with_integration(sales_invoice.company)
     )
     if not settings_id:
         return None

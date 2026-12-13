@@ -8,6 +8,8 @@
  "field_order": [
   "tab_break_ljdo",
   "status",
+  "is_default_unit",
+  "replaces_unit",
   "company",
   "company_unit",
   "company_unit_serial",
@@ -192,11 +194,11 @@
    "reqd": 1
   },
   {
+   "description": "How simplified invoices are reported. Standard invoices are always cleared at once. Live: on submission. Batches: every hour. At a set time: daily at the time below. Every 24 hours: a day after the previous run.",
    "fieldname": "sync_with_zatca",
    "fieldtype": "Select",
    "label": "Sync with ZATCA",
-   "options": "Live\nBatches\nAt a set time\nEvery 24 hours",
-   "description": "How simplified invoices are reported. Standard invoices are always cleared at once. Live: on submission. Batches: every hour. At a set time: daily at the time below. Every 24 hours: a day after the previous run."
+   "options": "Live\nBatches\nAt a set time\nEvery 24 hours"
   },
   {
    "fieldname": "tab_break_ljdo",
@@ -518,6 +520,24 @@
    "options": "Active\nRevoked"
   },
   {
+   "default": "0",
+   "description": "The unit that signs every invoice of the company no till chose. Exactly one Active unit per company; moved only by the platform owner's action or the cut-over tool.",
+   "fieldname": "is_default_unit",
+   "fieldtype": "Check",
+   "label": "Default Unit",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "description": "The revoked unit this one was created from (Create New Business Settings).",
+   "fieldname": "replaces_unit",
+   "fieldtype": "Link",
+   "label": "Replaces Unit",
+   "no_copy": 1,
+   "options": "ZATCA Business Settings",
+   "read_only": 1
+  },
+  {
    "fieldname": "column_break_izkt",
    "fieldtype": "Column Break",
    "no_copy": 1
@@ -550,7 +570,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-29 14:40:00.000000",
+ "modified": "2026-12-13 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "KSA Compliance",
  "name": "ZATCA Business Settings",

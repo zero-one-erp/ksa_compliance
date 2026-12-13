@@ -22,8 +22,6 @@ from ksa_compliance import zatca_status_query as status_query
 
 SIAF = 'Sales Invoice Additional Fields'
 SETTINGS = 'ZATCA Business Settings'
-# A company's first unit: the one its invoices go to when nothing else chose (as ZATCABusinessSettings.for_company)
-FIRST_UNIT_ORDER = 'creation asc, name asc'
 # Payment Entry: prepayment invoices (custom_prepayment_invoice) only
 INVOICE_DOCTYPES = ('Sales Invoice', 'POS Invoice', 'Payment Entry')
 BULK_LIMIT = 100
@@ -408,7 +406,7 @@ def set_sending_paused(company: str, paused: int | str | bool) -> dict:
     paused = 1 if cint(paused) else 0
     # The company's every Active unit (a till's own unit too, K2): the pause is the company's
     units = frappe.get_all(SETTINGS, filters={'company': company, 'status': 'Active'}, pluck='name',
-                           order_by=FIRST_UNIT_ORDER)
+                           order_by='name asc')
     for settings in units:
         if not frappe.has_permission(SETTINGS, 'write', doc=settings):
             raise frappe.PermissionError(_('Not permitted for company {0}').format(company))
@@ -427,10 +425,11 @@ def _check_sending_manager(company: str, invoice_doctype: str = 'Sales Invoice')
     refused = frappe.PermissionError(_('Not permitted for company {0}').format(company))
     if not isinstance(company, str) or company not in _readable_zatca_companies(invoice_doctype):
         raise refused
-    settings = frappe.db.get_value(
-        SETTINGS, {'company': company, 'status': 'Active', 'enable_zatca_integration': 1}, order_by=FIRST_UNIT_ORDER
-    )
-    if not settings:
+    from ksa_compliance.zatca_unit import default_unit
+
+    # The company's default unit (K2): the one its invoices go to when nothing else chose
+    settings = default_unit(company, strict=False)
+    if not settings or not cint(frappe.db.get_value(SETTINGS, settings, 'enable_zatca_integration')):
         raise refused
     if not set(SENDING_MANAGER_ROLES) & set(frappe.get_roles()):
         raise refused
@@ -888,13 +887,9 @@ class ModeResolver:
         if unit:
             return bool(cint(frappe.db.get_value(SETTINGS, unit, 'sending_paused')))
         company = self.company(row)
+        # The company's pause is set on every Active unit at once (set_sending_paused): any one paused holds
         return bool(
-            company
-            and cint(
-                frappe.db.get_value(
-                    SETTINGS, {'company': company, 'status': 'Active'}, 'sending_paused', order_by=FIRST_UNIT_ORDER
-                )
-            )
+            company and frappe.db.exists(SETTINGS, {'company': company, 'status': 'Active', 'sending_paused': 1})
         )
 
     def near_reporting_limit(self, row) -> bool:
