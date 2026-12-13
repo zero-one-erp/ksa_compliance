@@ -30,6 +30,15 @@ from ksa_compliance.invoice import InvoiceMode
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
 
+# A company may have more than one Active unit (ZerOne R-07 c, K2, 13 Dec 2026): its first unit (the oldest Active one)
+# signs every invoice nothing else chose; another unit signs only an invoice stored on it, a credit note of one, or one
+# a till bound to it (ksa_compliance.zatca_unit). Each unit is its own EGS at ZATCA: its own name and serial.
+FIRST_UNIT_ORDER = 'creation asc, name asc'
+UNIT_CLASH = (
+    '{0} already has the active ZATCA unit {1} with the same unit name or serial. Give this unit its own name and '
+    'serial: each is a separate device at ZATCA, with its own counter and certificate.'
+)
+
 
 class ZATCABusinessSettings(Document):
     # begin: auto-generated types
@@ -122,7 +131,30 @@ class ZATCABusinessSettings(Document):
         )
         invoice_counting_doc.insert(ignore_permissions=True)
 
+    def validate(self):
+        self.refuse_a_clashing_unit()
+
+    def refuse_a_clashing_unit(self) -> None:
+        """A second Active unit of the company is allowed, never one with another Active unit's name or serial."""
+        if self.status != 'Active' or not self.company:
+            return
+        # The company row is locked first, so two saves at once take turns; the read locks too, so it sees a unit the
+        # other save committed while this one waited.
+        frappe.db.get_value('Company', self.company, 'name', for_update=True)
+        others = frappe.db.get_values(
+            'ZATCA Business Settings',
+            {'company': self.company, 'status': 'Active', 'name': ['!=', self.name or '']},
+            ['name', 'company_unit', 'company_unit_serial'],
+            as_dict=True,
+            for_update=True,
+        )
+        unit, serial = (self.company_unit or '').strip(), (self.company_unit_serial or '').strip()
+        for other in others:
+            if (other.company_unit or '').strip() == unit or (other.company_unit_serial or '').strip() == serial:
+                fthrow(_(UNIT_CLASH).format(self.company, other.name))
+
     def before_insert(self):
+        self.refuse_a_clashing_unit()
         if self.automatic_vat_account_configuration == 1:
             # Create Tax Account under Duties and Taxes Account
             tax_account_id = self.create_tax_account()
@@ -307,8 +339,9 @@ class ZATCABusinessSettings(Document):
 
     @staticmethod
     def for_company(company_id: str, include_revoked=False) -> Optional['ZATCABusinessSettings']:
+        """The company's first unit: its oldest Active one (never one at random when it has two)."""
         business_settings_id = frappe.db.get_value(
-            'ZATCA Business Settings', filters={'company': company_id, 'status': 'Active'}
+            'ZATCA Business Settings', filters={'company': company_id, 'status': 'Active'}, order_by=FIRST_UNIT_ORDER
         )
         if not business_settings_id and include_revoked:
             # frappe.db.exists doesn't order, so it could return the oldest revoked settings. We want the most

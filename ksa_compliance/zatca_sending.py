@@ -22,6 +22,8 @@ from ksa_compliance import zatca_status_query as status_query
 
 SIAF = 'Sales Invoice Additional Fields'
 SETTINGS = 'ZATCA Business Settings'
+# A company's first unit: the one its invoices go to when nothing else chose (as ZATCABusinessSettings.for_company)
+FIRST_UNIT_ORDER = 'creation asc, name asc'
 # Payment Entry: prepayment invoices (custom_prepayment_invoice) only
 INVOICE_DOCTYPES = ('Sales Invoice', 'POS Invoice', 'Payment Entry')
 BULK_LIMIT = 100
@@ -402,12 +404,19 @@ def set_sending_paused(company: str, paused: int | str | bool) -> dict:
     each invoice, never during a send. The field is read-only, so this is the one way to change it.
 
     Only a ZATCA manager of a company the caller may read may set it. Returns {'company', 'sending_paused'}."""
-    settings = _check_sending_manager(company)
+    _check_sending_manager(company)
     paused = 1 if cint(paused) else 0
-    frappe.db.set_value(SETTINGS, settings, 'sending_paused', paused)
-    frappe.get_doc(SETTINGS, settings).add_comment(
-        'Info', _('Automatic ZATCA sending paused') if paused else _('Automatic ZATCA sending resumed')
-    )
+    # The company's every Active unit (a till's own unit too, K2): the pause is the company's
+    units = frappe.get_all(SETTINGS, filters={'company': company, 'status': 'Active'}, pluck='name',
+                           order_by=FIRST_UNIT_ORDER)
+    for settings in units:
+        if not frappe.has_permission(SETTINGS, 'write', doc=settings):
+            raise frappe.PermissionError(_('Not permitted for company {0}').format(company))
+    for settings in units:
+        frappe.db.set_value(SETTINGS, settings, 'sending_paused', paused)
+        frappe.get_doc(SETTINGS, settings).add_comment(
+            'Info', _('Automatic ZATCA sending paused') if paused else _('Automatic ZATCA sending resumed')
+        )
     return {'company': company, 'sending_paused': paused}
 
 
@@ -418,7 +427,9 @@ def _check_sending_manager(company: str, invoice_doctype: str = 'Sales Invoice')
     refused = frappe.PermissionError(_('Not permitted for company {0}').format(company))
     if not isinstance(company, str) or company not in _readable_zatca_companies(invoice_doctype):
         raise refused
-    settings = frappe.db.get_value(SETTINGS, {'company': company, 'status': 'Active', 'enable_zatca_integration': 1})
+    settings = frappe.db.get_value(
+        SETTINGS, {'company': company, 'status': 'Active', 'enable_zatca_integration': 1}, order_by=FIRST_UNIT_ORDER
+    )
     if not settings:
         raise refused
     if not set(SENDING_MANAGER_ROLES) & set(frappe.get_roles()):
@@ -878,7 +889,12 @@ class ModeResolver:
             return bool(cint(frappe.db.get_value(SETTINGS, unit, 'sending_paused')))
         company = self.company(row)
         return bool(
-            company and cint(frappe.db.get_value(SETTINGS, {'company': company, 'status': 'Active'}, 'sending_paused'))
+            company
+            and cint(
+                frappe.db.get_value(
+                    SETTINGS, {'company': company, 'status': 'Active'}, 'sending_paused', order_by=FIRST_UNIT_ORDER
+                )
+            )
         )
 
     def near_reporting_limit(self, row) -> bool:

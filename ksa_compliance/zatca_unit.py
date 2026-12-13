@@ -7,13 +7,15 @@ it back from there, so a later change of the company's units or of a till's unit
 
 `chosen_unit` answers, in order:
   1. an invoice already prepared: the unit stored on it, while that unit is Active; a stored unit no longer Active
-     (revoked) gives None, so the caller falls back to the company's unit exactly as before this change;
+     (revoked), or none stored (prepared before K1), gives None: the company's unit, as before, never a hook's;
   2. a credit note: the unit that signed its original invoice, while Active (Dot, 13 Dec 2026: a return is signed
-     by its original's unit until ZATCA's sandbox shows a note may be signed by another unit);
+     by its original's unit until ZATCA's sandbox shows a note may be signed by another unit); an original prepared
+     with no unit stored, or by one revoked since, gives None (the company's unit);
   3. another app's choice, through the `zatca_unit_for_invoice` hook (zerone_business binds a till to a unit): each
      entry is a dotted path to `fn(invoice) -> unit name | None`, the last app's answer that is not empty wins, and an
      answer that is not an Active unit of the invoice's company is refused, never replaced by a guess;
-  4. None: the caller takes the company's one Active unit (ZATCABusinessSettings.for_company), as before.
+  4. None: the caller takes the company's first unit (ZATCABusinessSettings.for_company: its oldest Active unit, the
+     only one when it has one). A second unit (K2) signs only what steps 1-3 give it.
 With one unit per company and no hook, every answer is that unit: behaviour is unchanged.
 """
 
@@ -44,6 +46,11 @@ def stored_unit(doctype: str, name: str) -> Optional[str]:
     )
 
 
+def is_prepared(doctype: str, name: str) -> bool:
+    """Whether additional fields were ever made for the invoice (its unit was chosen then, stored or not)."""
+    return bool(name) and bool(frappe.db.exists(SIAF, {'invoice_doctype': doctype, 'sales_invoice': name}))
+
+
 def is_active_unit(unit: Optional[str], company: str) -> bool:
     return bool(unit) and bool(frappe.db.exists(UNIT, {'name': unit, 'company': company, 'status': 'Active'}))
 
@@ -55,12 +62,16 @@ def chosen_unit(doctype: str, name: str, company: str, invoice=None) -> Optional
     stored = stored_unit(doctype, name)
     if stored:
         return stored if is_active_unit(stored, company) else None
+    if is_prepared(doctype, name):
+        return None  # prepared before K1 by the company's unit: it stays the company's
 
     original = _original_of(doctype, name, invoice)
     if original:
         unit = stored_unit(doctype, original)
         if unit:
             return unit if is_active_unit(unit, company) else None
+        if is_prepared(doctype, original):
+            return None
 
     hooks = frappe.get_hooks(HOOK) or []
     for path in reversed(hooks):

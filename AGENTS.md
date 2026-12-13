@@ -42,3 +42,4 @@ Files, readers, change recipes: `.zerone/standards/contracts.json`; owners and f
 ## Repo-specific rules
 
 - The ZATCA unit of an invoice: `ksa_compliance/zatca_unit.py` (stored on Sales Invoice Additional Fields `business_settings`; a credit note takes its original's; other apps choose through the `zatca_unit_for_invoice` hook, see hooks.py). Never find a unit by company alone where an invoice is at hand: use `ZATCABusinessSettings.for_invoice`.
+- A company may have several Active units (K2): its first unit (oldest Active, `FIRST_UNIT_ORDER`) takes whatever nothing chose; a by-company lookup of a unit always orders by it. Each Active unit has its own unit name and serial (`refuse_a_clashing_unit`). Never Revoke → Create New to add a unit.

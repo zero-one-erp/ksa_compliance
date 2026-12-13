@@ -480,3 +480,6 @@ Write the reason for this credit or debit note: e-invoicing refuses a note witho
 Return reason added after e-invoicing rejected the note: {0},أُضيف سبب الإرجاع بعد أن رفضت الهيئة الإشعار: {0}
 "This invoice takes a discount after VAT, so its e-invoice would state a wrong amount to pay. Untick «Is Cash or Non Trade Discount», then submit it again.",في هذه الفاتورة خصم بعد الضريبة، فتذكر فاتورتها الإلكترونية مبلغًا مستحقًا غير صحيح. أزل علامة «هل هو نقداً أم خصم غير تجاري؟» ثم اعتمدها من جديد.
 "{0} chose the ZATCA unit {1} for {2}, but it is not an active ZATCA unit of {3}.",اختار {0} وحدة الفوترة الإلكترونية {1} للفاتورة {2}، لكنها ليست وحدة نشطة لدى {3}.
+"{0} already has the active ZATCA unit {1} with the same unit name or serial. Give this unit its own name and serial: each is a separate device at ZATCA, with its own counter and certificate.",لدى {0} وحدة فوترة إلكترونية نشطة {1} بالاسم أو الرقم التسلسلي نفسه. أعطِ هذه الوحدة اسمًا ورقمًا تسلسليًا خاصين بها: فكل وحدة جهاز مستقل لدى الهيئة، بعدّاده وشهادته.
+"The ZATCA unit {0} is not active, so it cannot sign {1}.",وحدة الفوترة الإلكترونية {0} غير نشطة، فلا يمكنها توقيع {1}.
+The ZATCA unit {0} is not of the company of {1}.,وحدة الفوترة الإلكترونية {0} ليست تابعة لشركة الفاتورة {1}.

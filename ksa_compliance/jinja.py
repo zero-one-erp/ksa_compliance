@@ -138,8 +138,10 @@ def get_phase_2_print_format_details(sales_invoice: SalesInvoice | POSInvoice) -
     settings_id = (
         frappe.db.exists('ZATCA Business Settings', {'name': stored, 'enable_zatca_integration': True})
         if stored
-        else frappe.db.exists(
-            'ZATCA Business Settings', {'company': sales_invoice.company, 'enable_zatca_integration': True}
+        else frappe.db.get_value(
+            'ZATCA Business Settings',
+            {'company': sales_invoice.company, 'enable_zatca_integration': True},
+            order_by='status asc, creation asc, name asc',  # the company's first Active unit (K2)
         )
     )
     if not settings_id:

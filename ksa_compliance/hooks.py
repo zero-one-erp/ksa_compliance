@@ -271,6 +271,15 @@ scheduler_events = {
 # Reference: https://github.com/frappe/frappe/pull/21776
 export_python_type_annotations = True
 
+# Which ZATCA unit signs an invoice (ksa_compliance/zatca_unit.py, K1). Another app may answer for the invoices it
+# knows (zerone_business: a till bound to a unit) by declaring
+#   zatca_unit_for_invoice = ['<app>.<module>.<fn>']
+# fn(invoice) gets the Sales Invoice, POS Invoice or Payment Entry (at validate, possibly not saved yet) and returns the
+# name of an Active ZATCA Business Settings of the invoice's company, or None to leave it to the company's first unit.
+# The last app's answer wins. It is asked only before the invoice is prepared: the unit is then stored on the additional
+# fields and never asked again (one prepared before K1 stays the company's), and a credit note takes its original's.
+# ksa_compliance declares none itself.
+
 # Every table ksa_compliance defines changes only through its document (ZR-2187, ZerOne): the buyer's IDs on a Customer
 # (custom_additional_ids: the CR zerone_business checks, the IDs ZATCA's XML and the print read), the seller's IDs on a
 # Branch and on ZATCA Business Settings, the additional fields' buyer IDs and a return's references on a Sales Invoice.
@@ -279,14 +288,6 @@ export_python_type_annotations = True
 # write of a table listed here, whatever its document's docstatus; the document's own save, frappe.client's insert,
 # delete and set_value of a row (through the document) and frappe.db.set_value are untouched. Without zerone_tenant the
 # list does nothing. tests/test_zerone_rows_through_parent.py fails when a new table is not listed.
-# Which ZATCA unit signs an invoice (ksa_compliance/zatca_unit.py, K1). Another app may answer for the invoices it
-# knows (zerone_business: a till bound to a unit) by declaring
-#   zatca_unit_for_invoice = ['<app>.<module>.<fn>']
-# fn(invoice) gets the Sales Invoice, POS Invoice or Payment Entry (at validate, possibly not saved yet) and returns the
-# name of an Active ZATCA Business Settings of the invoice's company, or None to leave the choice to the company's unit.
-# The last app's answer wins. It is asked only before the invoice is prepared: the unit is then stored on the additional
-# fields and never asked again, and a credit note always takes its original's. ksa_compliance declares none itself.
-
 zerone_rows_through_parent = [
     'Additional Buyer IDs',
     'Additional Seller IDs',

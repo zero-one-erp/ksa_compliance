@@ -70,8 +70,9 @@ class FakeDB:
     def rows(self, doctype, filters=None, order_by=None):
         rows = list(self.tables.get(doctype, {}).values())
         rows = [r for r in rows if (r.name == filters if isinstance(filters, str) else self._match(r, filters or {}))]
-        if order_by == 'creation desc':
-            rows.sort(key=lambda r: r.creation, reverse=True)
+        for part in reversed([p.split() for p in (order_by or '').split(',') if p.strip()]):
+            field, direction = part[0], (part[1] if len(part) > 1 else 'asc')
+            rows.sort(key=lambda r: r.get(field), reverse=direction == 'desc')
         return rows
 
     def get_value(self, doctype, filters, fieldname='name', as_dict=False, order_by=None, **_):
@@ -382,7 +383,7 @@ class SigningUnit(Base):
             raise ValidationError(msg)
 
         namespace = {'frappe': self.env.frappe, 'cast': lambda t, v: v, 'ZATCABusinessSettings': Settings,
-                     'fthrow': fthrow, 'Optional': Optional}
+                     'fthrow': fthrow, 'Optional': Optional, '_': lambda text: text}
         use_unit = _compile(_class_function(SIAF_PY, 'SalesInvoiceAdditionalFields', 'use_unit'), namespace)
         signing = _compile(_class_function(SIAF_PY, 'SalesInvoiceAdditionalFields', '_signing_unit'), namespace)
         self.Doc = type('Doc', (), {'use_unit': use_unit, '_signing_unit': signing})
