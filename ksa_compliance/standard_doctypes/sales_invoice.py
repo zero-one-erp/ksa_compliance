@@ -9,7 +9,7 @@ from erpnext.selling.doctype.customer.customer import Customer
 from frappe import _
 from frappe.utils import cint
 
-from ksa_compliance import logger
+from ksa_compliance import logger, openings
 from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields.sales_invoice_additional_fields import (
     SalesInvoiceAdditionalFields,
     is_b2b_customer,
@@ -41,11 +41,15 @@ def clear_additional_fields_ignore_list() -> None:
 
 
 def create_sales_invoice_additional_fields_doctype(self: SalesInvoice | POSInvoice, method):
+    if openings.kept_from_zatca(self):
+        logger.info(f"Skipping additional fields for {self.name} because it's an opening balance or a note on one")
+        return
+
     if self.doctype == 'Sales Invoice' and not _should_enable_zatca_for_invoice(self.name):
         logger.info(f"Skipping additional fields for {self.name} because it's before start date")
         return
 
-    settings = ZATCABusinessSettings.for_invoice(self.name, self.doctype)
+    settings = ZATCABusinessSettings.for_invoice(self.name, self.doctype, invoice=self)
     if not settings:
         if ZATCABusinessSettings.is_revoked_for_company(self.company):
             logger.info(f'Skipping additional fields for {self.name} because of revoked ZATCA settings')
@@ -67,6 +71,8 @@ def create_sales_invoice_additional_fields_doctype(self: SalesInvoice | POSInvoi
         return
 
     si_additional_fields_doc = SalesInvoiceAdditionalFields.create_for_invoice(self.name, self.doctype)
+    # Signed by, and stored on it: the unit chosen above
+    si_additional_fields_doc.use_unit(settings)
     precomputed_invoice = ZATCAPrecomputedInvoice.for_invoice(self.name)
     sending_mode = settings.sync_with_zatca
     if precomputed_invoice:
@@ -132,6 +138,7 @@ def validate_sales_invoice(self: SalesInvoice | POSInvoice, method) -> None:
     is_phase_2_enabled_for_company = ZATCABusinessSettings.is_enabled_for_company(self.company)
     if ZATCAPhase1BusinessSettings.is_enabled_for_company(self.company) or is_phase_2_enabled_for_company:
         if len(self.taxes) == 0:
+            openings.refuse_untaxed(self)
             frappe.msgprint(
                 msg=_('Please include tax rate in Sales Taxes and Charges Table'),
                 title=_('Validation Error'),
@@ -140,8 +147,9 @@ def validate_sales_invoice(self: SalesInvoice | POSInvoice, method) -> None:
             valid = False
 
     if is_phase_2_enabled_for_company:
-        settings = ZATCABusinessSettings.for_company(self.company)
-        if settings.type_of_business_transactions == 'Standard Tax Invoices':
+        # The unit that will sign this invoice (a till's own unit, a credit note's original's); the company's by default
+        settings = ZATCABusinessSettings.for_invoice(self.name, self.doctype, invoice=self)
+        if settings and settings.type_of_business_transactions == 'Standard Tax Invoices':
             customer = cast(Customer, frappe.get_doc('Customer', self.customer))
             if not is_b2b_customer(customer):
                 frappe.msgprint(

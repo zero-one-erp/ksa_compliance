@@ -19,3 +19,5 @@ ksa_compliance.patches._2026_03_16_add_zatca_images # 2026-03-29 12:10
 ksa_compliance.patches._2026_05_20_remove_ksa_compliance_premium_announcement # 2026-05-20 00:00
 ksa_compliance.patches._2026_05_20_update_navbar_settings # 2026-05-20 00:01
 ksa_compliance.patches._2026_11_28_backfill_precomputed_invoice_type
+ksa_compliance.patches._2026_12_13_store_signing_unit
+ksa_compliance.patches._2026_12_13_mark_default_unit

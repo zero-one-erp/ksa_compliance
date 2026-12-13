@@ -193,7 +193,7 @@ def _perform_compliance_for_invoice_type(
     progress += progress_per_step
 
     _report_progress(ft('Checking $type invoice compliance', type=invoice_type), progress)
-    result, details = _check_invoice_compliance(invoice)
+    result, details = _check_invoice_compliance(invoice, settings)
     progress += progress_per_step
 
     # We need to check the credit note and debit note separately, so we roll back to this save point after checking
@@ -214,7 +214,7 @@ def _perform_compliance_for_invoice_type(
     progress += progress_per_step
 
     _report_progress(ft('Checking $type credit note compliance', type=invoice_type), progress)
-    credit_note_result, credit_note_details = _check_invoice_compliance(return_invoice)
+    credit_note_result, credit_note_details = _check_invoice_compliance(return_invoice, settings)
     progress += progress_per_step
 
     frappe.db.rollback(save_point='before_credit_note')
@@ -233,7 +233,7 @@ def _perform_compliance_for_invoice_type(
     progress += progress_per_step
 
     _report_progress(ft('Checking $type debit note compliance', type=invoice_type), progress)
-    debit_note_result, debit_note_details = _check_invoice_compliance(debit_invoice)
+    debit_note_result, debit_note_details = _check_invoice_compliance(debit_invoice, settings)
     progress += progress_per_step
 
     error_log = frappe.log_error(
@@ -268,10 +268,12 @@ def _make_invoice(company: str, customer: str, item: str, tax_category_id: str) 
     return invoice
 
 
-def _check_invoice_compliance(invoice: SalesInvoice) -> Tuple[str, Optional[str]]:
+def _check_invoice_compliance(invoice: SalesInvoice, settings: ZATCABusinessSettings) -> Tuple[str, Optional[str]]:
     si_additional_fields_doc = cast(SalesInvoiceAdditionalFields, frappe.new_doc('Sales Invoice Additional Fields'))
     si_additional_fields_doc.send_mode = ZatcaSendMode.Compliance
     si_additional_fields_doc.sales_invoice = invoice.name
+    # Signed, counted and sent by the unit being checked, not by whichever unit the company's invoices go to
+    si_additional_fields_doc.use_unit(settings)
     si_additional_fields_doc.flags.ignore_permissions = True
     si_additional_fields_doc.insert()
     result = si_additional_fields_doc.submit_to_zatca()

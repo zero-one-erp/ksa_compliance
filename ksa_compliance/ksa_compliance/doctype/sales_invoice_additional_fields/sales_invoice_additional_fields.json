@@ -16,6 +16,7 @@
   "deadline_alert_sent",
   "invoice_doctype",
   "sales_invoice",
+  "business_settings",
   "is_latest",
   "uuid",
   "invoice_type_code",
@@ -224,6 +225,15 @@
    "read_only": 1,
    "reqd": 1,
    "search_index": 1
+  },
+  {
+   "fieldname": "business_settings",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "ZATCA Business Settings",
+   "no_copy": 1,
+   "options": "ZATCA Business Settings",
+   "read_only": 1
   },
   {
    "fieldname": "invoice_tab",
@@ -664,7 +674,7 @@
    "link_fieldname": "invoice_additional_fields_reference"
   }
  ],
- "modified": "2026-11-27 12:00:00.000000",
+ "modified": "2026-12-13 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "KSA Compliance",
  "name": "Sales Invoice Additional Fields",

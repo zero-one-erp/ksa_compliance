@@ -26,7 +26,7 @@ from pypdf import PdfWriter
 from result import is_err, Result, Err, Ok
 
 from ksa_compliance import SALES_INVOICE_CODE, DEBIT_NOTE_CODE, CREDIT_NOTE_CODE, PREPAYMENT_INVOICE_CODE
-from ksa_compliance import logger
+from ksa_compliance import logger, openings
 from ksa_compliance import zatca_api as api
 from ksa_compliance import zatca_cli as cli
 from ksa_compliance import zatca_sending_rules
@@ -71,6 +71,7 @@ class SalesInvoiceAdditionalFields(Document):
         amended_from: DF.Link | None
         branch: DF.Link | None
         branch_commercial_registration_number: DF.Data | None
+        business_settings: DF.Link | None
         buyer_additional_number: DF.Data | None
         buyer_additional_street_name: DF.Data | None
         buyer_building_number: DF.Data | None
@@ -153,6 +154,29 @@ class SalesInvoiceAdditionalFields(Document):
         doc.sales_invoice = invoice_id
         return doc
 
+    def use_unit(self, settings: ZATCABusinessSettings) -> None:
+        """Signs with, and stores, this unit (the one the caller resolved, or the compliance checks' own)."""
+        self.business_settings = settings.name
+        self.flags.zatca_unit = settings
+
+    def _signing_unit(self, company: Optional[str] = None) -> Optional[ZATCABusinessSettings]:
+        """The unit given by use_unit, else the one stored or chosen for the invoice (zatca_unit), else the
+        company's; stored on the document, so every later step reads the same unit. A given unit must be of
+        `company` (the invoice's), when that is passed."""
+        settings = self.flags.get('zatca_unit')
+        if settings is None and self.business_settings:
+            settings = cast(ZATCABusinessSettings, frappe.get_doc('ZATCA Business Settings', self.business_settings))
+            if settings.status != 'Active':
+                fthrow(_('The ZATCA unit {0} is not active, so it cannot sign {1}.').format(
+                    settings.name, self.sales_invoice))
+        if settings is not None and company and settings.company != company:
+            fthrow(_('The ZATCA unit {0} is not of the company of {1}.').format(settings.name, self.sales_invoice))
+        if settings is None:
+            settings = ZATCABusinessSettings.for_invoice(self.sales_invoice, self.invoice_doctype)
+        if settings:
+            self.use_unit(settings)
+        return settings
+
     @property
     def is_compliance_mode(self) -> bool:
         return self.send_mode == ZatcaSendMode.Compliance
@@ -168,6 +192,7 @@ class SalesInvoiceAdditionalFields(Document):
         self.invoice_xml = precomputed_invoice.invoice_xml
 
     def before_insert(self):
+        openings.refuse_record(self.invoice_doctype, self.sales_invoice)
         self.integration_status = 'Ready For Batch'
         self.is_latest = True
         # Mark any pre-existing sales invoice additional fields as no longer being latest: those of the same document
@@ -181,13 +206,12 @@ class SalesInvoiceAdditionalFields(Document):
             self.invoice_type_transaction = self._precomputed_invoice_type_transaction()
             return
 
-        settings = ZATCABusinessSettings.for_invoice(self.sales_invoice, self.invoice_doctype)
-        if not settings:
-            fthrow(f'Missing ZATCA business settings for sales invoice: {self.sales_invoice}')
-
         sales_invoice = cast(
             SalesInvoice | POSInvoice | PaymentEntry, frappe.get_doc(self.invoice_doctype, self.sales_invoice)
         )
+        settings = self._signing_unit(sales_invoice.company)
+        if not settings:
+            fthrow(f'Missing ZATCA business settings for sales invoice: {self.sales_invoice}')
         _refuse_discount_after_vat(sales_invoice)
         is_export = _check_invoice_for_export(sales_invoice)
         self.uuid = str(uuid.uuid4())
@@ -215,7 +239,7 @@ class SalesInvoiceAdditionalFields(Document):
         if from_xml:
             return from_xml
         try:
-            settings = ZATCABusinessSettings.for_invoice(self.sales_invoice, self.invoice_doctype)
+            settings = self._signing_unit()
             if not settings:
                 return None
             invoice = cast(
@@ -312,7 +336,10 @@ class SalesInvoiceAdditionalFields(Document):
         )
 
     def submit_to_zatca(self) -> Result[str, str]:
-        settings = ZATCABusinessSettings.for_invoice(self.sales_invoice, self.invoice_doctype)
+        # The unit that signed it: the one it was just made with, else the one stored on the invoice (zatca_unit)
+        settings = self.flags.get('zatca_unit') or ZATCABusinessSettings.for_invoice(
+            self.sales_invoice, self.invoice_doctype
+        )
         if not settings:
             return Err(f'Missing ZATCA business settings for sales invoice: {self.sales_invoice}')
 
@@ -716,9 +743,12 @@ def fix_rejection(id: str, return_reason: str | None = None):
     if not settings:
         fthrow(ft('Missing ZATCA business settings for sales invoice: $invoice', invoice=siaf.sales_invoice))
 
+    openings.refuse_record(siaf.invoice_doctype, siaf.sales_invoice)
     supply_return_reason(siaf.invoice_doctype, siaf.sales_invoice, return_reason)
 
     new_siaf = SalesInvoiceAdditionalFields.create_for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
+    # Made again by the unit that made the rejected one (stored on it), not by whatever the company has now
+    new_siaf.use_unit(settings)
     new_siaf.insert(ignore_permissions=True)
 
     from ksa_compliance.zatca_sending_rules import is_standard_transaction, send_on_submit

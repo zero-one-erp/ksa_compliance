@@ -46,7 +46,10 @@ class Einvoice:
                 sales_invoice_additional_fields_doc.invoice_doctype, sales_invoice_additional_fields_doc.sales_invoice
             ),
         )
-        self.business_settings_doc = ZATCABusinessSettings.for_invoice(
+        # The seller is the unit that signs: the one the additional fields are being made with
+        self.business_settings_doc = sales_invoice_additional_fields_doc.flags.get(
+            'zatca_unit'
+        ) or ZATCABusinessSettings.for_invoice(
             self.sales_invoice_doc.name, sales_invoice_additional_fields_doc.invoice_doctype
         )
 

@@ -8,6 +8,31 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+## ZerOne 0.61.19 — 2026-12-13
+
+For ZerOne 0.5.5. A migrate adds three fields (the signing unit on Sales Invoice Additional Fields; «default unit» and
+«replaces unit» on ZATCA Business Settings) and runs two patches: `_2026_12_13_store_signing_unit` and
+`_2026_12_13_mark_default_unit`. Both write only empty rows of companies with exactly one Active unit and guess
+nothing. The default unit is moved only where an app declares `zatca_may_move_default_unit` (zerone_business, the
+platform owner); with none declared, nobody may move it.
+
+- feat(zatca): **one unit resolver, the signing unit stored on the invoice** (#21, K1, R-07 c). Every step (XML,
+  counter, sending, Fix Rejection, PDF/A-3, the submit hooks) uses the unit stored on the invoice's record; a credit
+  note uses its original's; other apps may choose one through the `zatca_unit_for_invoice` hook. With one unit and no
+  hook, every step gets the same unit as before.
+- feat(zatca): **a second ZATCA unit for a company without revoking the first** (#22, K2). The company's default unit,
+  an explicit mark (never the oldest), takes every invoice nothing chose; a second unit needs its own unit name and
+  serial. In the gap between revoking the default and making its replacement, an unchosen invoice is refused.
+- fix(zatca): **the default unit moves only for the platform owner** (#23), by hand or through the cut-over tool.
+- fix(zatca): **the replacement of the default unit keeps its unit name** (#24).
+- fix(zatca): **opening invoices stay out of e-invoicing** (ZR-2578). An opening invoice, and a credit or debit note on
+  one, gets no ZATCA record, whoever asks. ZATCA (Phase 1 or 2) is not switched on while the company has opening
+  invoices in draft; the message counts them and links to them. An opening with a tax row is not submitted, ZATCA on
+  or off. With ZATCA on, the refusal of an untaxed opening says to use an opening journal entry, not to add a tax row.
+  An opening ZATCA already accepted keeps today's path for its notes. One whose record still waits is held: nothing
+  sends it, the record is not changed, the sending list marks it, and it does not stop a certificate renewal.
+  `bench --site <site> execute ksa_compliance.openings.held_records` lists them (read only). No patch.
+
 ## ZerOne 0.61.18 — 2026-12-08
 
 For ZerOne 0.5.1 (owner D-20261208-92). Pin it only with zerone_dining 0.22.1 or later. A migrate adds the field

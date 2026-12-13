@@ -142,13 +142,19 @@ after_install = 'ksa_compliance.setup.after_install'
 
 doc_events = {
     'Sales Invoice': {
-        'before_submit': 'ksa_compliance.return_reason.require_on_invoice',
+        'before_submit': [
+            'ksa_compliance.openings.refuse_tax_rows',
+            'ksa_compliance.return_reason.require_on_invoice',
+        ],
         'on_submit': 'ksa_compliance.standard_doctypes.sales_invoice.create_sales_invoice_additional_fields_doctype',
         'validate': 'ksa_compliance.standard_doctypes.sales_invoice.validate_sales_invoice',
         'before_cancel': 'ksa_compliance.standard_doctypes.sales_invoice.prevent_cancellation_of_sales_invoice',
     },
     'POS Invoice': {
-        'before_submit': 'ksa_compliance.return_reason.require_on_invoice',
+        'before_submit': [
+            'ksa_compliance.openings.refuse_tax_rows',
+            'ksa_compliance.return_reason.require_on_invoice',
+        ],
         'on_submit': 'ksa_compliance.standard_doctypes.sales_invoice.create_sales_invoice_additional_fields_doctype',
         'validate': 'ksa_compliance.standard_doctypes.sales_invoice.validate_sales_invoice',
         'before_cancel': 'ksa_compliance.standard_doctypes.sales_invoice.prevent_cancellation_of_sales_invoice',
@@ -270,6 +276,19 @@ scheduler_events = {
 # Auto generate type annotations for doctypes
 # Reference: https://github.com/frappe/frappe/pull/21776
 export_python_type_annotations = True
+
+# Which ZATCA unit signs an invoice (ksa_compliance/zatca_unit.py, K1). Another app may answer for the invoices it
+# knows (zerone_business: a till bound to a unit) by declaring
+#   zatca_unit_for_invoice = ['<app>.<module>.<fn>']
+# fn(invoice) gets the Sales Invoice, POS Invoice or Payment Entry (at validate, possibly not saved yet) and returns the
+# name of an Active ZATCA Business Settings of the invoice's company, or None to leave it to the company's default unit.
+# The last app's answer wins. It is asked only before the invoice is prepared: the unit is then stored on the additional
+# fields and never asked again (one prepared before K1 stays the company's), and a credit note takes its original's.
+# ksa_compliance declares none itself.
+# Who may move a company's default unit (zatca_unit.set_default_unit), or pass it to the replacement of its revoked
+# default beside another Active unit: an app declares
+#   zatca_may_move_default_unit = ['<app>.<module>.<fn>']
+# fn() -> bool for the session (zerone_business: the platform owner only). Any yes allows; with none declared, nobody may.
 
 # Every table ksa_compliance defines changes only through its document (ZR-2187, ZerOne): the buyer's IDs on a Customer
 # (custom_additional_ids: the CR zerone_business checks, the IDs ZATCA's XML and the print read), the seller's IDs on a

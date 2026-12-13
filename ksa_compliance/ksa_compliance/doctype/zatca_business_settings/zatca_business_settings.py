@@ -25,10 +25,19 @@ import ksa_compliance.zatca_api as api
 import ksa_compliance.zatca_cli as cli
 import ksa_compliance.zatca_files
 from frappe.utils import get_url, get_url_to_list
-from ksa_compliance import logger
+from ksa_compliance import logger, openings
 from ksa_compliance.invoice import InvoiceMode
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
+
+# A company may have more than one Active unit (ZerOne R-07 c, K2, 13 Dec 2026): its default unit (marked, exactly one;
+# Dot, 13 Dec, «a») signs every invoice nothing else chose; another unit signs only an invoice stored on it, a credit
+# note of one, or one a till bound to it (ksa_compliance.zatca_unit). Each unit is its own EGS at ZATCA: its own name
+# and serial.
+UNIT_CLASH = (
+    '{0} already has the active ZATCA unit {1} with the same unit name or serial. Give this unit its own name and '
+    'serial: each is a separate device at ZATCA, with its own counter and certificate.'
+)
 
 
 class ZATCABusinessSettings(Document):
@@ -77,6 +86,8 @@ class ZATCABusinessSettings(Document):
         secret: DF.Password | None
         security_token: DF.SmallText | None
         seller_name: DF.Data
+        is_default_unit: DF.Check
+        replaces_unit: DF.Link | None
         status: DF.Literal['Active', 'Revoked']
         street: DF.Data | None
         last_scheduled_sync: DF.Datetime | None
@@ -121,8 +132,52 @@ class ZATCABusinessSettings(Document):
             'NWZlY2ViNjZmZmM4NmYzOGQ5NTI3ODZjNmQ2OTZjNzljMmRiYzIzOWRkNGU5MWI0NjcyOWQ3M2EyN2ZiNTdlOQ=='
         )
         invoice_counting_doc.insert(ignore_permissions=True)
+        if self.is_default_unit:
+            from ksa_compliance.zatca_unit import DEFAULT_CARRIED, DEFAULT_SET
+
+            note = DEFAULT_CARRIED.format(self.company, self.replaces_unit) if self.replaces_unit else DEFAULT_SET
+            self.add_comment('Info', note.format(self.company))
+
+    def validate(self):
+        self.refuse_a_clashing_unit()
+        self.refuse_drafts_on_switch_on()
+
+    def refuse_a_clashing_unit(self) -> None:
+        """A second Active unit of the company is allowed, never one with another Active unit's name or serial; the
+        default-unit mark is set and kept as ksa_compliance.zatca_unit.settle_default_mark says."""
+        from ksa_compliance.zatca_unit import settle_default_mark
+
+        if not self.company:
+            return
+        # The company row is locked first, so two saves at once take turns; the read locks too, so it sees a unit the
+        # other save committed while this one waited.
+        frappe.db.get_value('Company', self.company, 'name', for_update=True)
+        others = frappe.db.get_values(
+            'ZATCA Business Settings',
+            {'company': self.company, 'status': 'Active', 'name': ['!=', self.name or '']},
+            ['name', 'company_unit', 'company_unit_serial', 'is_default_unit'],
+            as_dict=True,
+            for_update=True,
+        )
+        settle_default_mark(self, others)
+        if self.status != 'Active':
+            return
+        unit, serial = (self.company_unit or '').strip(), (self.company_unit_serial or '').strip()
+        for other in others:
+            if (other.company_unit or '').strip() == unit or (other.company_unit_serial or '').strip() == serial:
+                fthrow(_(UNIT_CLASH).format(self.company, other.name))
+
+    def refuse_drafts_on_switch_on(self) -> None:
+        # Switched on by this save: the database still holds the company as it was before it.
+        if (
+            self.status == 'Active'
+            and self.enable_zatca_integration
+            and not ZATCABusinessSettings.is_enabled_for_company(self.company)
+        ):
+            openings.refuse_drafts(self.company)
 
     def before_insert(self):
+        self.refuse_a_clashing_unit()
         if self.automatic_vat_account_configuration == 1:
             # Create Tax Account under Duties and Taxes Account
             tax_account_id = self.create_tax_account()
@@ -290,19 +345,28 @@ class ZATCABusinessSettings(Document):
 
     @staticmethod
     def for_invoice(
-        invoice_id: str, doctype: Literal['Sales Invoice', 'POS Invoice', 'Payment Entry']
+        invoice_id: str, doctype: Literal['Sales Invoice', 'POS Invoice', 'Payment Entry'], invoice=None
     ) -> Optional['ZATCABusinessSettings']:
-        company_id = frappe.db.get_value(doctype, invoice_id, ['company'])
+        """The unit that signs the invoice: the one stored on it once prepared, else as ksa_compliance.zatca_unit
+        chooses, else the company's (as before). `invoice` is the document when the caller has it."""
+        from ksa_compliance.zatca_unit import chosen_unit
+
+        company_id = invoice.company if invoice is not None else frappe.db.get_value(doctype, invoice_id, ['company'])
         if not company_id:
             return None
 
-        return ZATCABusinessSettings.for_company(company_id)
+        unit = chosen_unit(doctype, invoice_id, company_id, invoice)
+        if unit:
+            return cast(ZATCABusinessSettings, frappe.get_doc('ZATCA Business Settings', unit))
+        return ZATCABusinessSettings.for_company(company_id, strict=True)
 
     @staticmethod
-    def for_company(company_id: str, include_revoked=False) -> Optional['ZATCABusinessSettings']:
-        business_settings_id = frappe.db.get_value(
-            'ZATCA Business Settings', filters={'company': company_id, 'status': 'Active'}
-        )
+    def for_company(company_id: str, include_revoked=False, strict=False) -> Optional['ZATCABusinessSettings']:
+        """The company's default unit (ksa_compliance.zatca_unit.default_unit; never one at random when it has two).
+        `strict`: Active units with no default are refused rather than giving None (an invoice to sign)."""
+        from ksa_compliance.zatca_unit import default_unit
+
+        business_settings_id = default_unit(company_id, strict=strict)
         if not business_settings_id and include_revoked:
             # frappe.db.exists doesn't order, so it could return the oldest revoked settings. We want the most
             # recent revoked settings instead
@@ -477,8 +541,16 @@ def create_business_settings(source_name: str, target_doc=None):
                 'field_map': {'type_name': 'type_name', 'type_code': 'type_code', 'value': 'value'},
             },
         },
+        target_doc,
+        _name_the_replaced_unit,
     )
     return doc
+
+
+def _name_the_replaced_unit(source, target) -> None:
+    """The new unit names the revoked one it replaces: a replacement of the company's revoked default unit is the
+    default in its turn (ksa_compliance.zatca_unit.settle_default_mark), with no guess from age."""
+    target.replaces_unit = source.name
 
 
 @frappe.whitelist()
@@ -502,7 +574,10 @@ def revoke_business_settings(settings_id: str, company: str):
         .where(siaf.docstatus == 0)
     ).run(as_dict=True)
 
-    _draft_invoices_count = q[0]['draft_invoices_count']
+    # A held opening's record is never sent (openings.py), so it does not stand in the way. Payment Entries are not
+    # counted above.
+    held = [row for row in openings.held_records(company) if row['doctype'] != 'Payment Entry']
+    _draft_invoices_count = q[0]['draft_invoices_count'] - len(held)
     if _draft_invoices_count > 0:
         sync_invoices_url = get_url(uri='/app/e-invoicing-sync')
         sync_invoices_page = f'<a href="{sync_invoices_url}">{ft("Sync Invoices Page")}</a>'

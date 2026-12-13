@@ -12,7 +12,7 @@ from erpnext.accounts.doctype.pos_invoice.pos_invoice import POSInvoice
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.setup.doctype.branch.branch import Branch
 from frappe.utils.data import get_time, getdate
-from ksa_compliance import zatca_clock
+from ksa_compliance import zatca_clock, zatca_unit
 from ksa_compliance.ksa_compliance.doctype.zatca_business_settings.zatca_business_settings import ZATCABusinessSettings
 from ksa_compliance.ksa_compliance.doctype.zatca_phase_1_business_settings.zatca_phase_1_business_settings import (
     ZATCAPhase1BusinessSettings,
@@ -132,9 +132,19 @@ def _generate_qrcode(data: str) -> str | None:
         return img_str
 
 
+def _company_unit_with_integration(company: str) -> Optional[str]:
+    """An invoice without a stored unit prints its company's default unit (K2), else its latest revoked one."""
+    settings = ZATCABusinessSettings.for_company(company, include_revoked=True)
+    return settings.name if settings and settings.enable_zatca_integration else None
+
+
 def get_phase_2_print_format_details(sales_invoice: SalesInvoice | POSInvoice) -> dict | None:
-    settings_id = frappe.db.exists(
-        'ZATCA Business Settings', {'company': sales_invoice.company, 'enable_zatca_integration': True}
+    # The seller printed is the unit that signed the invoice (stored on it); an invoice without one, the company's
+    stored = zatca_unit.stored_unit(sales_invoice.doctype, sales_invoice.name)
+    settings_id = (
+        frappe.db.exists('ZATCA Business Settings', {'name': stored, 'enable_zatca_integration': True})
+        if stored
+        else _company_unit_with_integration(sales_invoice.company)
     )
     if not settings_id:
         return None
