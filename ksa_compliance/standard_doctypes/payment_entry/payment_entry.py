@@ -47,7 +47,7 @@ def create_prepayment_invoice_additional_fields_doctype(self: PaymentEntry, meth
         logger.info(f"Skipping additional fields for {self.name} because it's not a prepayment invoice")
         return
 
-    settings = ZATCABusinessSettings.for_invoice(self.name, self.doctype)
+    settings = ZATCABusinessSettings.for_invoice(self.name, self.doctype, invoice=self)
     if not settings:
         if ZATCABusinessSettings.is_revoked_for_company(self.company):
             logger.info(f'Skipping additional fields for {self.name} because of revoked ZATCA settings')
@@ -60,6 +60,8 @@ def create_prepayment_invoice_additional_fields_doctype(self: PaymentEntry, meth
         return
 
     prepayment_additional_fields_doc = SalesInvoiceAdditionalFields.create_for_invoice(self.name, self.doctype)
+    # Signed by, and stored on it: the unit chosen above
+    prepayment_additional_fields_doc.use_unit(settings)
     prepayment_additional_fields_doc.insert()
 
     # As for sales invoices: a standard (B2B) prepayment is cleared at once whatever the mode, a simplified one follows

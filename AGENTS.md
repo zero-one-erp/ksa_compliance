@@ -41,4 +41,4 @@ Files, readers, change recipes: `.zerone/standards/contracts.json`; owners and f
 
 ## Repo-specific rules
 
-None yet. Add this repo's own contracts here (outside the generated block).
+- The ZATCA unit of an invoice: `ksa_compliance/zatca_unit.py` (stored on Sales Invoice Additional Fields `business_settings`; a credit note takes its original's; other apps choose through the `zatca_unit_for_invoice` hook, see hooks.py). Never find a unit by company alone where an invoice is at hand: use `ZATCABusinessSettings.for_invoice`.

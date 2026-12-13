@@ -45,7 +45,7 @@ def create_sales_invoice_additional_fields_doctype(self: SalesInvoice | POSInvoi
         logger.info(f"Skipping additional fields for {self.name} because it's before start date")
         return
 
-    settings = ZATCABusinessSettings.for_invoice(self.name, self.doctype)
+    settings = ZATCABusinessSettings.for_invoice(self.name, self.doctype, invoice=self)
     if not settings:
         if ZATCABusinessSettings.is_revoked_for_company(self.company):
             logger.info(f'Skipping additional fields for {self.name} because of revoked ZATCA settings')
@@ -67,6 +67,8 @@ def create_sales_invoice_additional_fields_doctype(self: SalesInvoice | POSInvoi
         return
 
     si_additional_fields_doc = SalesInvoiceAdditionalFields.create_for_invoice(self.name, self.doctype)
+    # Signed by, and stored on it: the unit chosen above
+    si_additional_fields_doc.use_unit(settings)
     precomputed_invoice = ZATCAPrecomputedInvoice.for_invoice(self.name)
     sending_mode = settings.sync_with_zatca
     if precomputed_invoice:
@@ -140,8 +142,9 @@ def validate_sales_invoice(self: SalesInvoice | POSInvoice, method) -> None:
             valid = False
 
     if is_phase_2_enabled_for_company:
-        settings = ZATCABusinessSettings.for_company(self.company)
-        if settings.type_of_business_transactions == 'Standard Tax Invoices':
+        # The unit that will sign this invoice (a till's own unit, a credit note's original's); the company's by default
+        settings = ZATCABusinessSettings.for_invoice(self.name, self.doctype, invoice=self)
+        if settings and settings.type_of_business_transactions == 'Standard Tax Invoices':
             customer = cast(Customer, frappe.get_doc('Customer', self.customer))
             if not is_b2b_customer(customer):
                 frappe.msgprint(
