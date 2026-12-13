@@ -25,6 +25,38 @@ from .prepayment_invoice.prepayment_invoice_factory import prepayment_invoice_fa
 from .tax import create_tax_categories, create_allowance_charge, create_tax_total, payable_rounding, reconcile_tax_total
 
 
+def line_tax_rates(doc: SalesInvoice) -> dict[str, list[float]]:
+    """Each invoice line's own VAT rates (one per tax row), by the line's row name.
+
+    Read from ERPNext's Item Wise Tax Detail rows (`item_wise_tax_details`: one per line and tax row, the rate ERPNext
+    taxed that line at, from the line's own Item Tax Template). Not from the line's `tax_rate` / `tax_amount`: ERPNext's
+    regional `update_itemised_tax_data` fills those per item code, so every line of an item carries the rate of its
+    first line. One item on a 15% line and two 0% lines then had its 0% lines divided by 1.15, and the XML stated
+    38.66 / 42.58 for a bill of 40.54 / 44.46 (BR-CO-13, BR-CO-15). Empty when the invoice has no such rows.
+    """
+    taxes = {tax.name: tax for tax in doc.get('taxes') or []}
+    rates: dict[str, list[float]] = {}
+    for detail in doc.get('item_wise_tax_details') or []:
+        tax = taxes.get(detail.get('tax_row'))
+        if tax is not None and tax.get('category') == 'Valuation':  # as ERPNext's get_itemised_tax leaves them out
+            continue
+        rates.setdefault(detail.get('item_row'), []).append(flt(detail.get('rate')))
+    return rates
+
+
+def line_tax(item, own_rates: dict[str, list[float]]) -> tuple[float, float]:
+    """The line's VAT rate and amount (positive): its own rates, on its net amount, rounded as ERPNext's regional
+    per-item copy rounds them. That copy is kept only for an invoice without row-wise detail (`line_tax_rates`)."""
+    if not own_rates:
+        return abs(item.tax_rate or 0.0), abs(item.tax_amount or 0.0)
+    rate, amount = 0.0, 0.0
+    for own_rate in own_rates.get(item.name, []):
+        own_rate = flt(own_rate, item.precision('tax_rate'))
+        amount += flt((item.net_amount * own_rate) / 100, item.precision('tax_amount'))
+        rate += own_rate
+    return abs(flt(rate, item.precision('tax_rate'))), abs(flt(amount, item.precision('tax_amount')))
+
+
 class Einvoice:
     def __init__(
         self,
@@ -713,11 +745,11 @@ class Einvoice:
 
     def _append_sales_invoice_items(self, item_lines: list, is_tax_included: bool, doc: SalesInvoice) -> None:
         """Processes regular sales invoice items with proper tax and discount calculations."""
+        own_rates = line_tax_rates(doc)
         for item in doc.items:
             has_discount = isinstance(item.discount_amount, float) and item.discount_amount > 0
 
-            tax_percent = abs(item.tax_rate or 0.0)
-            tax_amount_with_qty = abs(item.tax_amount or 0.0)
+            tax_percent, tax_amount_with_qty = line_tax(item, own_rates)
             discount_with_qty = abs(item.discount_amount * item.qty) if has_discount else 0.0
             if is_tax_included:
                 # The discount is taken off the VAT-inclusive price, and the line's amounts are net of VAT: so is its
