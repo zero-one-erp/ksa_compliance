@@ -61,6 +61,9 @@ NOT_ACTIVE_TO_BE_DEFAULT = 'The ZATCA unit {0} is not active, so it cannot be th
 REPLACE_THE_DEFAULT_FIRST = (
     '{0} has no active default ZATCA unit: make the replacement of its revoked default unit first (Create New from it).'
 )
+KEEP_THE_UNIT_NAME = (
+    "The replacement of {0}'s default ZATCA unit {1} keeps its unit name {2}: only the same unit, renewed, takes the default."
+)
 NOT_YOURS_TO_MOVE = 'Only the platform owner can move the default ZATCA unit of {0}, or make the replacement of its revoked default unit while another unit is active.'
 DEFAULT_MOVED = 'Default ZATCA unit of {0} moved from {1} to {2} by {3}'
 DEFAULT_CARRIED = 'Default ZATCA unit of {0}: carried from {1}, which this unit replaces'
@@ -101,6 +104,9 @@ def settle_default_mark(doc, others) -> None:
         if _replaces_the_default(doc):
             if others and not may_move_default_unit():
                 fthrow(_(NOT_YOURS_TO_MOVE).format(doc.company))
+            kept = (frappe.db.get_value(UNIT, doc.replaces_unit, 'company_unit') or '').strip()
+            if (doc.company_unit or '').strip() != kept:
+                fthrow(_(KEEP_THE_UNIT_NAME).format(doc.company, doc.replaces_unit, kept))
             doc.is_default_unit = 1
         elif others:
             fthrow(_(MARK_THE_DEFAULT_FIRST).format(doc.company))

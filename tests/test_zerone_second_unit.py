@@ -136,11 +136,11 @@ class DefaultUnit(_Base):
         others = [k1.Dict(r) for r in self.db.rows(ZBS, {'company': doc.company, 'status': 'Active'})]
         self.zu.settle_default_mark(doc, others)
         self.unit(name, company=doc.company, status=doc.status, is_default_unit=doc.is_default_unit,
-                  replaces_unit=doc.replaces_unit)
+                  replaces_unit=doc.replaces_unit, company_unit=doc.company_unit)
         return doc
 
     def test_one_unit_as_before(self):
-        self.make('SHOP-1')
+        self.make('SHOP-1', unit='SHP')
         self.assertEqual(self.db.rows(ZBS, 'SHOP-1')[0].is_default_unit, 1)
         self.assertEqual(self.for_company('Shop Co').name, 'SHOP-1')
         self.assertIsNone(self.for_company('Other Co'))
@@ -169,7 +169,7 @@ class DefaultUnit(_Base):
         # step re-creation includes: K's «Create New Business Settings» maps from the revoked unit and names it in
         # replaces_unit; a new unit replacing the company's revoked default unit, while no Active unit holds the mark,
         # is the default. Nothing is read from creation times.
-        self.make('SHOP-1')
+        self.make('SHOP-1', unit='SHP')
         self.make('REST-1', unit='RST')
         self.assertEqual(self.db.rows(ZBS, 'REST-1')[0].is_default_unit, 0)
         self.invoice('SINV-1')
@@ -202,7 +202,7 @@ class DefaultUnit(_Base):
     def test_a_system_manager_cannot_take_the_mark_in_the_gap(self):
         # ksa #22 delta review F: Create New (or an API insert naming replaces_unit) beside another Active unit moves
         # the default, so only the platform owner may; anyone else's save is refused and nothing is made
-        self.make('SHOP-1')
+        self.make('SHOP-1', unit='SHP')
         self.make('REST-1')
         self.db.set_value(ZBS, 'SHOP-1', 'status', 'Revoked')
         self.allowed = False
@@ -221,7 +221,7 @@ class DefaultUnit(_Base):
         # Review B of #23: a System Manager revokes the store's default and the restaurant's unit, then re-creates the
         # restaurant's first. With no Active unit left, creation order must not hand it the mark: once a company has had
         # a default, only its revoked default's replacement takes it (or the platform owner's action).
-        self.make('SHOP-1')
+        self.make('SHOP-1', unit='SHP')
         self.make('REST-1', unit='RST')
         self.db.set_value(ZBS, 'SHOP-1', 'status', 'Revoked')
         self.db.set_value(ZBS, 'REST-1', 'status', 'Revoked')
@@ -238,9 +238,22 @@ class DefaultUnit(_Base):
         self.invoice('SINV-9')
         self.assertEqual(self.for_invoice('SINV-9', 'Sales Invoice').name, 'SHOP-2')
 
+    def test_the_replacement_of_the_default_keeps_its_unit_name(self):
+        # Review F1 of #23 (and #22's): only the store's own lineage takes the mark, so a replacement under another
+        # unit's name (the restaurant's) is refused, by anyone; the serial is its own (no_copy, a new EGS)
+        self.make('SHOP-1', unit='SHP')
+        self.db.set_value(ZBS, 'SHOP-1', 'status', 'Revoked')
+        for name in ('RST', '', None):
+            with self.assertRaises(k1.ValidationError) as caught:
+                self.make('SHOP-2', NewUnit(unit=name, replaces_unit='SHOP-1'))
+            self.assertIn('keeps its unit name SHP', str(caught.exception))
+        self.assertEqual(self.db.rows(ZBS, 'SHOP-2'), [])
+        self.make('SHOP-2', NewUnit(unit=' SHP ', replaces_unit='SHOP-1'))
+        self.assertEqual(self.for_company('Shop Co').name, 'SHOP-2')
+
     def test_with_no_app_to_say_who_may_nobody_moves_it(self):
         self.env.hooks['zatca_may_move_default_unit'] = []
-        self.make('SHOP-1')
+        self.make('SHOP-1', unit='SHP')
         self.make('REST-1')
         with self.assertRaises(k1.ValidationError):
             self.zu.set_default_unit('REST-1')
@@ -248,13 +261,13 @@ class DefaultUnit(_Base):
     def test_one_unit_renewed_needs_no_one_s_leave(self):
         # A company with one unit (most): its Revoke → Create New is K's own renewal, as before; nothing is moved
         self.allowed = False
-        self.make('SHOP-1')
+        self.make('SHOP-1', unit='SHP')
         self.db.set_value(ZBS, 'SHOP-1', 'status', 'Revoked')
         self.make('SHOP-2', NewUnit(unit='SHP', replaces_unit='SHOP-1'))
         self.assertEqual(self.for_company('Shop Co').name, 'SHOP-2')
 
     def test_create_new_from_a_revoked_unit_that_was_not_the_default_takes_no_mark(self):
-        self.make('SHOP-1')
+        self.make('SHOP-1', unit='SHP')
         self.make('REST-1')
         self.db.set_value(ZBS, 'REST-1', 'status', 'Revoked')
         doc = self.make('REST-2', NewUnit(unit='RS2', replaces_unit='REST-1'))
@@ -262,7 +275,7 @@ class DefaultUnit(_Base):
         self.assertEqual(self.for_company('Shop Co').name, 'SHOP-1')
 
     def test_the_mark_is_never_changed_by_a_save(self):
-        self.make('SHOP-1')
+        self.make('SHOP-1', unit='SHP')
         self.make('REST-1')
         for doc in (NewUnit('REST-1', before={'is_default_unit': 0}, is_default_unit=1),
                     NewUnit('SHOP-1', before={'is_default_unit': 1}, is_default_unit=0)):
@@ -275,16 +288,16 @@ class DefaultUnit(_Base):
         self.assertEqual(sent.is_default_unit, 0)
 
     def test_a_revoked_default_made_active_again_beside_the_new_default_is_refused(self):
-        self.make('SHOP-1')
+        self.make('SHOP-1', unit='SHP')
         self.db.set_value(ZBS, 'SHOP-1', 'status', 'Revoked')
-        self.make('SHOP-2', NewUnit(unit='SH2', replaces_unit='SHOP-1'))
+        self.make('SHOP-2', NewUnit(unit='SHP', replaces_unit='SHOP-1'))
         doc = NewUnit('SHOP-1', before={'is_default_unit': 1}, is_default_unit=1)
         with self.assertRaises(k1.ValidationError) as caught:
             self.zu.settle_default_mark(doc, [k1.Dict(self.db.rows(ZBS, 'SHOP-2')[0])])
         self.assertIn('more than one default', str(caught.exception))
 
     def test_the_platform_owner_moves_it_and_it_is_recorded(self):
-        self.make('SHOP-1')
+        self.make('SHOP-1', unit='SHP')
         self.make('REST-1')
         self.assertEqual(self.zu.set_default_unit('REST-1'),
                          {'company': 'Shop Co', 'default_unit': 'REST-1', 'previous': ['SHOP-1']})
