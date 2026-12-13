@@ -8,6 +8,14 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+- fix(zatca): **opening invoices stay out of e-invoicing** (ZR-2578). An opening invoice, and a credit or debit note on
+  one, gets no ZATCA record, whoever asks. ZATCA (Phase 1 or 2) is not switched on while the company has opening
+  invoices in draft; the message counts them and links to them. An opening with a tax row is not submitted, ZATCA on
+  or off. With ZATCA on, the refusal of an untaxed opening says to use an opening journal entry, not to add a tax row.
+  An opening ZATCA already accepted keeps today's path for its notes. One whose record still waits is held: nothing
+  sends it, the record is not changed, the sending list marks it, and it does not stop a certificate renewal.
+  `bench --site <site> execute ksa_compliance.openings.held_records` lists them (read only). No patch.
+
 ## ZerOne 0.61.18 — 2026-12-08
 
 For ZerOne 0.5.1 (owner D-20261208-92). Pin it only with zerone_dining 0.22.1 or later. A migrate adds the field

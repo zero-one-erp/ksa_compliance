@@ -142,13 +142,19 @@ after_install = 'ksa_compliance.setup.after_install'
 
 doc_events = {
     'Sales Invoice': {
-        'before_submit': 'ksa_compliance.return_reason.require_on_invoice',
+        'before_submit': [
+            'ksa_compliance.openings.refuse_tax_rows',
+            'ksa_compliance.return_reason.require_on_invoice',
+        ],
         'on_submit': 'ksa_compliance.standard_doctypes.sales_invoice.create_sales_invoice_additional_fields_doctype',
         'validate': 'ksa_compliance.standard_doctypes.sales_invoice.validate_sales_invoice',
         'before_cancel': 'ksa_compliance.standard_doctypes.sales_invoice.prevent_cancellation_of_sales_invoice',
     },
     'POS Invoice': {
-        'before_submit': 'ksa_compliance.return_reason.require_on_invoice',
+        'before_submit': [
+            'ksa_compliance.openings.refuse_tax_rows',
+            'ksa_compliance.return_reason.require_on_invoice',
+        ],
         'on_submit': 'ksa_compliance.standard_doctypes.sales_invoice.create_sales_invoice_additional_fields_doctype',
         'validate': 'ksa_compliance.standard_doctypes.sales_invoice.validate_sales_invoice',
         'before_cancel': 'ksa_compliance.standard_doctypes.sales_invoice.prevent_cancellation_of_sales_invoice',
