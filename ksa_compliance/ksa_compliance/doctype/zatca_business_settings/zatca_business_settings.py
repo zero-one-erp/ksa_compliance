@@ -139,13 +139,19 @@ class ZATCABusinessSettings(Document):
         """Runs on every save (form, API, import, the console): insert, and a change of status or company."""
         if self.status != 'Active' or not self.company:
             return
-        # The company row is locked first, so two saves at once cannot both find no other Active unit.
+        # The company row is locked first, so two saves at once take turns. The check is a locking read too: under
+        # REPEATABLE READ a plain read keeps this transaction's older snapshot and would miss a unit the other save
+        # committed while this one waited on the lock.
         frappe.db.get_value('Company', self.company, 'name', for_update=True)
-        others = frappe.get_all(
-            'ZATCA Business Settings',
-            filters={'company': self.company, 'status': 'Active', 'name': ['!=', self.name or '']},
-            pluck='name',
-        )
+        others = [
+            row[0]
+            for row in frappe.db.get_values(
+                'ZATCA Business Settings',
+                {'company': self.company, 'status': 'Active', 'name': ['!=', self.name or '']},
+                'name',
+                for_update=True,
+            )
+        ]
         if others:
             fthrow(_(ONE_ACTIVE_UNIT).format(self.company, ', '.join(others)))
 

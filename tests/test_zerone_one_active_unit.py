@@ -43,9 +43,18 @@ def _matches(row, filters):
 class FakeSite:
     """The ZATCA Business Settings rows of one site, and every call made on it."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, committed_since=()):
+        # ``rows`` is the snapshot a plain read sees (MariaDB REPEATABLE READ); ``committed_since`` are rows another
+        # save committed after it, seen only by a locking read (FOR UPDATE).
         self.rows = [dict(r) for r in rows]
+        self.later = [dict(r) for r in committed_since]
         self.calls = []
+
+    def get_values(self, doctype, filters=None, fieldname='name', for_update=False, **kwargs):
+        self.calls.append(('get_values', doctype, filters, for_update))
+        assert doctype == ZBS and fieldname == 'name', (doctype, fieldname)
+        seen = self.rows + self.later if for_update else self.rows
+        return [(name,) for name in sorted(r['name'] for r in seen if _matches(r, filters or {}))]
 
     def get_all(self, doctype, filters=None, pluck=None, limit=None, order_by=None, **kwargs):
         self.calls.append(('get_all', doctype, filters))
@@ -68,7 +77,7 @@ def load(site):
     """zatca_business_settings.py, imported afresh over ``site``."""
     frappe = ModuleType('frappe')
     frappe._ = lambda text, *a, **k: text
-    frappe.db = SimpleNamespace(get_value=site.get_value)
+    frappe.db = SimpleNamespace(get_value=site.get_value, get_values=site.get_values)
     frappe.get_all = site.get_all
     frappe.get_doc = lambda doctype, name: SimpleNamespace(doctype=doctype, name=name)
 
@@ -159,8 +168,16 @@ class TheSecondActiveUnitIsRefused(unittest.TestCase):
         site = FakeSite([])
         self.unit(site, name='Co-SA-SAR-01', company='Co').validate()
         lock = [i for i, c in enumerate(site.calls) if c[:3] == ('get_value', 'Company', 'Co') and c[4]]
-        check = [i for i, c in enumerate(site.calls) if c[0] == 'get_all']
+        check = [i for i, c in enumerate(site.calls) if c[:2] == ('get_values', ZBS) and c[3]]
         self.assertTrue(lock and check and lock[0] < check[0], site.calls)
+
+    def test_a_unit_committed_while_this_save_waited_on_the_lock_is_seen(self):
+        # Save B waited on the company lock while save A committed Co-SA-SAR-01; B's snapshot is older than that.
+        # Only a locking read sees A's row (review of #20, round 1).
+        site = FakeSite([OTHER_CO], committed_since=[STORE])
+        with self.assertRaises(Thrown) as caught:
+            self.unit(site, name='Co-SA-SAR-02', company='Co').validate()
+        self.assertIn('Co-SA-SAR-01', str(caught.exception))
 
     def test_what_still_saves(self):
         cases = {
