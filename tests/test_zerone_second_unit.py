@@ -217,6 +217,27 @@ class DefaultUnit(_Base):
         self.make('SHOP-2', NewUnit(unit='SHP', replaces_unit='SHOP-1'))
         self.assertEqual(self.for_company('Shop Co').name, 'SHOP-2')
 
+    def test_both_revoked_the_restaurant_re_created_first_never_takes_the_default(self):
+        # Review B of #23: a System Manager revokes the store's default and the restaurant's unit, then re-creates the
+        # restaurant's first. With no Active unit left, creation order must not hand it the mark: once a company has had
+        # a default, only its revoked default's replacement takes it (or the platform owner's action).
+        self.make('SHOP-1')
+        self.make('REST-1', unit='RST')
+        self.db.set_value(ZBS, 'SHOP-1', 'status', 'Revoked')
+        self.db.set_value(ZBS, 'REST-1', 'status', 'Revoked')
+        for allowed in (False, True):  # not by a System Manager, nor implicitly for the platform owner
+            self.allowed = allowed
+            with self.assertRaises(k1.ValidationError) as caught:
+                self.make('REST-2', NewUnit(unit='RST', replaces_unit='REST-1'))
+            self.assertIn('replacement of its revoked default unit first', str(caught.exception))
+            self.assertEqual(self.db.rows(ZBS, 'REST-2'), [])
+        self.allowed = False  # the store's own renewal, with nothing else Active, needs no one's leave
+        self.make('SHOP-2', NewUnit(unit='SHP', replaces_unit='SHOP-1'))
+        self.make('REST-2', NewUnit(unit='RST', replaces_unit='REST-1'))
+        self.assertEqual([r.name for r in self.db.rows(ZBS, {'is_default_unit': 1, 'status': 'Active'})], ['SHOP-2'])
+        self.invoice('SINV-9')
+        self.assertEqual(self.for_invoice('SINV-9', 'Sales Invoice').name, 'SHOP-2')
+
     def test_with_no_app_to_say_who_may_nobody_moves_it(self):
         self.env.hooks['zatca_may_move_default_unit'] = []
         self.make('SHOP-1')

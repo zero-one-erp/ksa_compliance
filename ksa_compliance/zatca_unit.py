@@ -19,7 +19,8 @@ it back from there, so a later change of the company's units or of a till's unit
 
 The default unit (K2, Dot 13 Dec 2026, «a»): the Active unit marked `is_default_unit`, exactly one per company, never
 inferred from age or revoke order. The mark is set only:
-  - on the company's first unit, when it is made (and by the K2 patch on each company's one existing unit);
+  - on the company's first unit ever, when it is made (and by the K2 patch on each company's one existing unit); once
+    a company has had a default, never by creation order again;
   - on a unit made by «Create New» from the revoked default unit (`replaces_unit`), while no other Active unit holds
     the mark: the store's unit renewed is still the store's default, because it names the unit it replaces. Beside
     another Active unit this is a move of the default, so only for whom `MAY_MOVE` allows; anyone else's is refused;
@@ -57,6 +58,9 @@ MARK_THE_DEFAULT_FIRST = (
 )
 MOVED_ONLY_BY_ITS_ACTION = 'The default ZATCA unit is changed only by its own action, which records who moved it.'
 NOT_ACTIVE_TO_BE_DEFAULT = 'The ZATCA unit {0} is not active, so it cannot be the default unit.'
+REPLACE_THE_DEFAULT_FIRST = (
+    '{0} has no active default ZATCA unit: make the replacement of its revoked default unit first (Create New from it).'
+)
 NOT_YOURS_TO_MOVE = 'Only the platform owner can move the default ZATCA unit of {0}, or make the replacement of its revoked default unit while another unit is active.'
 DEFAULT_MOVED = 'Default ZATCA unit of {0} moved from {1} to {2} by {3}'
 DEFAULT_CARRIED = 'Default ZATCA unit of {0}: carried from {1}, which this unit replaces'
@@ -88,12 +92,22 @@ def settle_default_mark(doc, others) -> None:
     marked_elsewhere = [row.name for row in others if cint(row.is_default_unit)]
     active = doc.status == 'Active'
     if doc.is_new():
-        replaces = bool(others) and _replaces_the_default(doc)
-        if active and not marked_elsewhere and replaces and not may_move_default_unit():
-            fthrow(_(NOT_YOURS_TO_MOVE).format(doc.company))
-        doc.is_default_unit = 1 if active and not marked_elsewhere and (not others or replaces) else 0
-        if active and not doc.is_default_unit and not marked_elsewhere:
+        doc.is_default_unit = 0
+        if not active or marked_elsewhere:
+            return
+        # No Active unit holds the mark. It is never given by creation order once the company has had a default
+        # (review B of #23): only to its first unit ever, or to the replacement of its revoked default, which beside
+        # another Active unit is a move, so with leave (MAY_MOVE).
+        if _replaces_the_default(doc):
+            if others and not may_move_default_unit():
+                fthrow(_(NOT_YOURS_TO_MOVE).format(doc.company))
+            doc.is_default_unit = 1
+        elif others:
             fthrow(_(MARK_THE_DEFAULT_FIRST).format(doc.company))
+        elif frappe.db.exists(UNIT, {'company': doc.company, 'is_default_unit': 1}):
+            fthrow(_(REPLACE_THE_DEFAULT_FIRST).format(doc.company))
+        else:
+            doc.is_default_unit = 1
         return
     if doc.has_value_changed('is_default_unit'):
         fthrow(_(MOVED_ONLY_BY_ITS_ACTION))
@@ -117,10 +131,10 @@ def set_default_unit(unit: str) -> dict:
     """Makes `unit` its company's default unit: the platform owner's action and the cut-over tool call this, never a
     plain save. Not whitelisted, and refused unless `MAY_MOVE` allows. Recorded on both units (who, when, from → to)."""
     row = frappe.db.get_value(UNIT, unit, ['name', 'company', 'status'], as_dict=True)
-    if not may_move_default_unit():
-        fthrow(_(NOT_YOURS_TO_MOVE).format(row.company if row else unit))
     if not row or row.status != 'Active':
         fthrow(_(NOT_ACTIVE_TO_BE_DEFAULT).format(unit))
+    if not may_move_default_unit():
+        fthrow(_(NOT_YOURS_TO_MOVE).format(row.company))
     frappe.db.get_value('Company', row.company, 'name', for_update=True)
     previous = [r[0] for r in frappe.db.get_values(
         UNIT, {'company': row.company, 'is_default_unit': 1, 'name': ['!=', unit]}, 'name', for_update=True)]
