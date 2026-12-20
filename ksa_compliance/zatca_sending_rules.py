@@ -78,13 +78,14 @@ SCHEDULED_ALERT_AFTER_HOURS = 22
 # An «At a set time» schedule that never ran starts at the first occurrence the dispatcher sees within this time
 FIRST_RUN_GRACE = datetime.timedelta(hours=1)
 # Pending invoices issued longer ago than this are not alerted on. It keeps a first run on an old site from flooding
-# users, and keeps it inside the retention of the notification log that makes the alert once per invoice.
+# users, and keeps it inside the retention of the notification log that makes the alert once per invoice. For a
+# standard invoice it is counted from its record's creation, so one posted long ago is still alerted on.
 ALERT_LOOKBACK_DAYS = 7
 # A standard (B2B) tax invoice is cleared when issued, and the buyer gets it only once ZATCA has cleared it. One still
 # not cleared this long after its issue (waiting or refused) is alerted on, once (owner, D-20261124-1010 «z3 A»).
 UNCLEARED_ALERT_AFTER_HOURS = 1
-# The not-cleared tax invoices one run finds for one company: up to this many get an alert each, more get a single
-# alert for them all, so a ZATCA outage does not bury the accounts users in alerts
+# The not-cleared tax invoices one run finds for one company and invoice doctype: up to this many get an alert each,
+# more get a single alert for them all, so a ZATCA outage does not bury the accounts users in alerts
 UNCLEARED_ALERTS_EACH_UP_TO = 2
 # Every status of a standard invoice that is not cleared: still waiting, or refused for good
 UNCLEARED_STATUSES = PENDING_STATUSES + FAILED_STATUSES

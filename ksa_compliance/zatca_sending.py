@@ -38,6 +38,9 @@ MAX_PAGE_LENGTH = 500
 HELD = 'held'
 SEND_LOCK_SECONDS = 300  # well above the API timeout (30 s) and the signing-free submit path
 ALERT_ROLES = ('Accounts Manager', 'System Manager')
+# Who hears of a tax invoice ZATCA has not cleared: «the accounts users» (owner D-20261124-1010 «z3 A»), a System
+# Manager only if they hold an accounts role too
+UNCLEARED_ALERT_ROLES = ('Accounts User', 'Accounts Manager')
 
 
 class ZatcaSendInProgress(frappe.ValidationError):
@@ -935,16 +938,18 @@ def _held(invoice_doctype: str) -> tuple[str, ...]:
     return ('', *(row['invoice'] for row in openings.held_records() if row['doctype'] == invoice_doctype))
 
 
-def _latest_answers(siafs: list[str]) -> dict[str, dict]:
+def _latest_answers(siafs: list[str], with_message: bool = True) -> dict[str, dict]:
     """ZATCA's latest answer on record about each of these additional fields (its integration log): {siaf:
     {'http_code', 'message'}}. Read here only to derive the reason and the rule codes; the answer's text never
-    leaves this module."""
+    leaves this module. `with_message` False reads the HTTP code only ('message' None): a caller that needs no rule
+    codes (the not-cleared alert) never loads ZATCA's text."""
     if not siafs:
         return {}
     log = '`tabZATCA Integration Log`'
+    message = 'l.zatca_message' if with_message else 'null'
     rows = frappe.db.sql(
         f"""select l.invoice_additional_fields_reference as siaf, l.zatca_http_status_code as http_code,
-                l.zatca_message as message
+                {message} as message
             from {log} l
             join (select invoice_additional_fields_reference as ref, max(creation) as at from {log}
                 where invoice_additional_fields_reference in %(siafs)s group by invoice_additional_fields_reference) m
@@ -1315,17 +1320,21 @@ def find_near_deadline(now: datetime.datetime) -> list:
 
 
 def find_uncleared_standard(now: datetime.datetime) -> list:
-    """Standard additional fields not cleared (waiting or refused) and not alerted on, issued between the lookback
-    floor and UNCLEARED_ALERT_AFTER_HOURS ago."""
+    """Standard additional fields not cleared (waiting or refused) and not alerted on, at least
+    UNCLEARED_ALERT_AFTER_HOURS past the later of the invoice's issue and the record's creation, the record made within
+    the lookback. The record's creation counts too: a backdated invoice, a prepayment (issued at its day's midnight) or
+    a Fix Rejection record is not «an hour old» the moment it is made, and one posted long ago is still alerted on."""
     cutoff = now - datetime.timedelta(hours=rules.UNCLEARED_ALERT_AFTER_HOURS)
     return _find_not_alerted(now, cutoff, rules.UNCLEARED_STATUSES, standard=True)
 
 
 def _find_not_alerted(now: datetime.datetime, cutoff: datetime.datetime, statuses: tuple, standard: bool) -> list:
     """The latest additional fields of one invoice type (standard 01, simplified 02; BR-KSA-06) in one of the given
-    statuses, not alerted on yet, issued between the lookback floor and the cutoff. One flag, deadline_alert_sent,
-    serves both alerts: an invoice is of one type only. A refused standard record is submitted (docstatus 1) and a
-    waiting one is not; a cancelled one is never alerted on."""
+    statuses, not alerted on yet. Simplified ones: issued between the lookback floor and the cutoff (ZATCA's 24 hour
+    limit runs from the issue). Standard ones: the later of the issue and the record's creation at or before the
+    cutoff, the record created after the floor (find_uncleared_standard; creation is indexed, so the query stays
+    bounded). One flag, deadline_alert_sent, serves both alerts: an invoice is of one type only. A refused standard
+    record is submitted (docstatus 1) and a waiting one is not; a cancelled one is never alerted on."""
     values = {
         'cutoff': cutoff,
         'floor': now - datetime.timedelta(days=rules.ALERT_LOOKBACK_DAYS),
@@ -1341,6 +1350,10 @@ def _find_not_alerted(now: datetime.datetime, cutoff: datetime.datetime, statuse
             if doctype == 'Payment Entry'
             else f'timestamp({inv}.posting_date, {inv}.posting_time)'
         )
+        if standard:
+            window = f'greatest({issued}, siaf.creation) <= %(cutoff)s and siaf.creation >= %(floor)s'
+        else:
+            window = f'{issued} <= %(cutoff)s and {issued} >= %(floor)s'
         rows += frappe.db.sql(
             f"""select siaf.name as siaf, siaf.invoice_doctype, siaf.sales_invoice, siaf.precomputed_invoice,
                     siaf.business_settings, siaf.integration_status, siaf.last_attempt, {inv}.name as invoice,
@@ -1349,7 +1362,7 @@ def _find_not_alerted(now: datetime.datetime, cutoff: datetime.datetime, statuse
                 where siaf.invoice_doctype = {frappe.db.escape(doctype)} and siaf.is_latest = 1
                     and siaf.docstatus in %(docstatus)s and ifnull(siaf.deadline_alert_sent, 0) = 0
                     and siaf.integration_status in %(statuses)s and siaf.invoice_type_transaction like %(transaction)s
-                    and {issued} <= %(cutoff)s and {issued} >= %(floor)s
+                    and {window}
                 order by issued_at""",
             values,
             as_dict=True,
@@ -1357,11 +1370,12 @@ def _find_not_alerted(now: datetime.datetime, cutoff: datetime.datetime, statuse
     return rows
 
 
-def alert_recipients(company: str, invoice_doctype: str) -> list[str]:
-    """Enabled system users with an alert role whose Company user permissions for `invoice_doctype` allow `company`."""
+def alert_recipients(company: str, invoice_doctype: str, roles: tuple[str, ...] = ALERT_ROLES) -> list[str]:
+    """Enabled system users with one of `roles` (the 24 hour alert's ALERT_ROLES by default) whose Company user
+    permissions for `invoice_doctype` allow `company`."""
     users = frappe.get_all(
         'Has Role',
-        filters={'role': ['in', ALERT_ROLES], 'parenttype': 'User'},
+        filters={'role': ['in', roles], 'parenttype': 'User'},
         pluck='parent',
         distinct=True,
     )
@@ -1403,12 +1417,14 @@ def _notify(row, users: list[str], now: datetime.datetime) -> None:
 
 
 def alert_uncleared_standard() -> None:
-    """Notifies the accounts users of each company, once per invoice, about standard (B2B) tax invoices ZATCA has not
-    cleared UNCLEARED_ALERT_AFTER_HOURS after their issue, waiting or refused, with the reason (reason_words). The
-    buyer gets a tax invoice only once it is cleared. Through the same notification path, recipients and once-only
-    flag as the 24 hour alert. When one run finds more than UNCLEARED_ALERTS_EACH_UP_TO for a company (a ZATCA
-    outage), they get one alert together. The alert carries only the invoice, its time and our own reason words:
-    never ZATCA's answer, the XML or a credential."""
+    """Notifies the accounts users (UNCLEARED_ALERT_ROLES, with read access to the company's invoices of that doctype),
+    once per invoice, about standard (B2B) tax invoices ZATCA has not cleared, waiting or refused, an hour after they
+    were issued and their record made (find_uncleared_standard), with the reason (reason_words). The buyer gets a tax
+    invoice only once it is cleared. The 24 hour alert's notification path and once-only flag. Grouped per company and
+    invoice doctype: when one run finds more than UNCLEARED_ALERTS_EACH_UP_TO in a group (a ZATCA outage), the group
+    gets one alert. Each row is flagged as its alert is made, so a later failure never repeats an earlier alert. The
+    alert carries only the invoice, its time and our own reason words: never ZATCA's answer, the XML or a credential
+    (only the HTTP code of ZATCA's latest answer is read)."""
     now = now_datetime()
     groups: dict[tuple[str, str], list] = {}
     for row in find_uncleared_standard(now):
@@ -1421,23 +1437,32 @@ def alert_uncleared_standard() -> None:
         groups.setdefault((row.company, row.invoice_doctype), []).append(row)
     if not groups:
         return
-    answers = _latest_answers([row.siaf for rows in groups.values() for row in rows])
+    answers = _latest_answers([row.siaf for rows in groups.values() for row in rows], with_message=False)
     for (company, invoice_doctype), rows in groups.items():
-        # One company's failure must not stop the rest; its rows stay unmarked and are tried again next run
+        # One group's failure must not stop the rest; what was not alerted on stays unflagged for the next run
         try:
-            users = alert_recipients(company, invoice_doctype)
-            if users:
-                if len(rows) > rules.UNCLEARED_ALERTS_EACH_UP_TO:
-                    _notify_uncleared_together(rows, users)
-                else:
-                    for row in rows:
-                        _notify_uncleared(row, users, answers.get(row.siaf))
+            users = alert_recipients(company, invoice_doctype, UNCLEARED_ALERT_ROLES)
+            if users and len(rows) > rules.UNCLEARED_ALERTS_EACH_UP_TO:
+                _notify_uncleared_together(rows, users)
+                _flag_alerted(rows)
+                continue
             for row in rows:
-                frappe.db.set_value(SIAF, row.siaf, 'deadline_alert_sent', 1, update_modified=False)
-            frappe.db.commit()
+                try:
+                    if users:
+                        _notify_uncleared(row, users, answers.get(row.siaf))
+                    _flag_alerted([row])
+                except Exception:
+                    frappe.db.rollback()
+                    logger.error(f'Could not alert on {row.invoice_doctype} {row.invoice} ({row.siaf})', exc_info=True)
         except Exception:
             frappe.db.rollback()
             logger.error(f'Could not alert on not-cleared tax invoices of {company} ({invoice_doctype})', exc_info=True)
+
+
+def _flag_alerted(rows: list) -> None:
+    for row in rows:
+        frappe.db.set_value(SIAF, row.siaf, 'deadline_alert_sent', 1, update_modified=False)
+    frappe.db.commit()
 
 
 def _issued_words(row) -> str:
