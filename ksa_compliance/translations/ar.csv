@@ -45,7 +45,7 @@ Compliance API Error,Compliance API Error
 Compliance Request ID,Compliance Request ID
 Configuration,ترتيب
 Corrected,مصحَّح
-Could not find signed XML,Could not find signed XML
+Could not find signed XML,تعذّر العثور على ملف XML الموقّع
 Country,الدولة
 Country Code,Country Code
 Currency,العملة
@@ -500,3 +500,19 @@ The ZATCA unit {0} is not of the company of {1}.,وحدة الفوترة الإ�
 "Only the platform owner can move the default ZATCA unit of {0}, or make the replacement of its revoked default unit while another unit is active.",لا ينقل وحدة الفوترة الإلكترونية الافتراضية لـ {0} إلا مالك المنصة، ولا ينشئ بديل وحدتها الافتراضية الملغاة ما دامت لها وحدة نشطة أخرى إلا هو.
 {0} has no active default ZATCA unit: make the replacement of its revoked default unit first (Create New from it).,ليس لدى {0} وحدة فوترة إلكترونية افتراضية نشطة: أنشئ أولًا بديل وحدتها الافتراضية الملغاة (إنشاء جديد منها).
 "The replacement of {0}'s default ZATCA unit {1} keeps its unit name {2}: only the same unit, renewed, takes the default.",بديل وحدة الفوترة الإلكترونية الافتراضية {1} لدى {0} يحتفظ باسم وحدتها {2}: لا يأخذ الوحدة الافتراضية إلا الوحدة نفسها بعد تجديدها.
+ZATCA Cleared Copy,النسخة المعتمدة من زاتكا
+Cleared copy kept,النسخة المعتمدة محفوظة
+Cleared copy missing,النسخة المعتمدة غير محفوظة
+"ZATCA's cleared copy of a standard (B2B) invoice is the invoice in law. It is kept once, as received, and never changed; the printed QR and the PDF/A-3 use it.",النسخة التي اعتمدتها زاتكا من الفاتورة الضريبية (بين المنشآت) هي الفاتورة النظامية. تُحفظ مرة واحدة كما وردت ولا تتغير أبدًا، ومنها رمز QR المطبوع وملف PDF/A-3.
+"ZATCA's cleared copy of the invoice, as received",نسخة الفاتورة التي اعتمدتها زاتكا، كما وردت
+Cleared XML,ملف XML المعتمد
+Cleared XML SHA-256,بصمة SHA-256 لملف XML المعتمد
+ZATCA Cleared Copy Missing,النسخة المعتمدة من زاتكا غير محفوظة
+"ZATCA cleared $invoice ($record, $status) but its cleared copy is not kept: $reason. Until it is, the print shows the QR signed here, not the QR ZATCA stamped.",اعتمدت زاتكا $invoice ($record، $status) لكن نسختها المعتمدة غير محفوظة: $reason. وإلى أن تُحفظ، تُظهر الطباعة رمز QR الموقّع هنا لا الرمز الذي ختمته زاتكا.
+ZATCA's answer has no cleared copy,ردّ زاتكا لا يتضمن نسخة معتمدة
+The cleared copy cannot be read,تعذّرت قراءة النسخة المعتمدة
+The cleared copy is not an invoice XML,النسخة المعتمدة ليست ملف XML لفاتورة
+The cleared copy is of another invoice (its UUID differs),النسخة المعتمدة لفاتورة أخرى (معرّف UUID مختلف)
+ZATCA's cleared copy of $invoice is kept as received and cannot be changed,نسخة $invoice المعتمدة من زاتكا محفوظة كما وردت ولا يمكن تغييرها
+"ZATCA's cleared copy of $invoice no longer matches its fingerprint, so it is not used",نسخة $invoice المعتمدة من زاتكا لم تعد تطابق بصمتها، لذا لا تُستخدم
+"ZATCA's cleared copy of this standard invoice is not kept (ZATCA already had it from an earlier send, or its answer had no usable copy). Until it is, the print shows the QR signed here, not the QR ZATCA stamped. See the Error Log.",النسخة المعتمدة من زاتكا لهذه الفاتورة الضريبية غير محفوظة (كانت لدى زاتكا من إرسال سابق، أو لم يتضمن ردّها نسخة صالحة). وإلى أن تُحفظ، تُظهر الطباعة رمز QR الموقّع هنا لا الرمز الذي ختمته زاتكا. راجع سجل الأخطاء.

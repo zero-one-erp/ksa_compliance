@@ -28,6 +28,7 @@ from result import is_err, Result, Err, Ok
 from ksa_compliance import SALES_INVOICE_CODE, DEBIT_NOTE_CODE, CREDIT_NOTE_CODE, PREPAYMENT_INVOICE_CODE
 from ksa_compliance import logger, openings
 from ksa_compliance import zatca_api as api
+from ksa_compliance import zatca_cleared_copy as cleared_copy
 from ksa_compliance import zatca_cli as cli
 from ksa_compliance import zatca_sending_rules
 from ksa_compliance.generate_xml import generate_xml_file
@@ -84,6 +85,9 @@ class SalesInvoiceAdditionalFields(Document):
         buyer_vat_registration_number: DF.Data | None
         charge_indicator: DF.Check
         charge_vat_category_code: DF.Data | None
+        cleared_copy: DF.Literal['', 'Cleared copy kept', 'Cleared copy missing']
+        cleared_xml: DF.LongText | None
+        cleared_xml_sha256: DF.Data | None
         code_for_allowance_reason: DF.Data | None
         deadline_alert_sent: DF.Check
         fatoora_invoice_discount_amount: DF.Float
@@ -377,7 +381,11 @@ class SalesInvoiceAdditionalFields(Document):
             frappe.db.set_value(
                 self.doctype,
                 self.name,
-                {'integration_status': self.integration_status, 'last_attempt': self.last_attempt},
+                {
+                    'integration_status': self.integration_status,
+                    'last_attempt': self.last_attempt,
+                    **self._cleared_copy_values(),
+                },
                 update_modified=False,
             )
             frappe.db.commit()
@@ -548,6 +556,7 @@ class SalesInvoiceAdditionalFields(Document):
             )
 
         status = ''
+        cleared_invoice = None
         integration_status = _get_integration_status(status_code)
         if is_err(result):
             # The IDE gets confused resolving types, so we help it along
@@ -557,6 +566,7 @@ class SalesInvoiceAdditionalFields(Document):
             value = cast(ReportOrClearInvoiceResult, result.ok_value)
             zatca_message = value.raw_response
             status = value.status
+            cleared_invoice = value.cleared_invoice
 
         self._add_integration_log_document(
             zatca_message=zatca_message,
@@ -565,10 +575,107 @@ class SalesInvoiceAdditionalFields(Document):
             status_code=status_code,
         )
         self.integration_status = integration_status
+        if invoice_type == 'Standard' and not self.is_compliance_mode:
+            self._keep_cleared_copy(integration_status, zatca_message, cleared_invoice)
         self.last_attempt = now_datetime()
         # Kept for the caller: a Resend after 401/403 (refused certificate or secret) is reported apart
         self.flags.zatca_http_status_code = status_code
         return integration_status
+
+    def _keep_cleared_copy(
+        self, integration_status: str, zatca_message: Optional[str], cleared_invoice: Optional[str]
+    ) -> None:
+        """ZR-960: ZATCA's cleared copy of a standard invoice is the invoice in law. It is kept once, as received, with
+        its fingerprint; a record that already has one keeps it. When this answer has none (a Duplicate after a lost
+        answer, or an answer without a usable copy), the record's earlier answers are searched; when none has it, the
+        record is marked missing and an Error Log names the invoice for follow-up."""
+        if integration_status not in cleared_copy.CLEARED_STATUSES or self.cleared_xml:
+            return
+        if cleared_invoice:
+            xml, reason = cleared_copy.decode(cleared_invoice, self.uuid)
+        else:
+            xml, reason = cleared_copy.copy_from_answer(zatca_message, self.uuid)
+        if xml is None:
+            xml, _earlier_reason = cleared_copy.first_copy(logged_answers(self.name), self.uuid)
+        if xml is None:
+            self.cleared_copy = cleared_copy.MISSING
+            frappe.log_error(
+                title=ft('ZATCA Cleared Copy Missing'),
+                message=ft(
+                    'ZATCA cleared $invoice ($record, $status) but its cleared copy is not kept: $reason. Until it '
+                    'is, the print shows the QR signed here, not the QR ZATCA stamped.',
+                    invoice=self.sales_invoice,
+                    record=self.name,
+                    status=_(integration_status),
+                    reason=_(reason),
+                ),
+                reference_doctype=self.invoice_doctype,
+                reference_name=self.sales_invoice,
+            )
+            return
+        self.cleared_xml = xml
+        self.cleared_xml_sha256 = cleared_copy.fingerprint(xml)
+        self.cleared_copy = cleared_copy.KEPT
+
+    def _cleared_copy_values(self) -> dict:
+        if not self.cleared_copy:
+            return {}
+        return {
+            'cleared_copy': self.cleared_copy,
+            'cleared_xml': self.cleared_xml,
+            'cleared_xml_sha256': self.cleared_xml_sha256,
+        }
+
+    def validate(self):
+        self._refuse_changing_the_cleared_copy()
+
+    def _refuse_changing_the_cleared_copy(self) -> None:
+        """A kept cleared copy is never replaced or cleared through a save (db writes go only through
+        _keep_cleared_copy, which never replaces one, and the backfill patch, which writes blank records only)."""
+        before = self.get_doc_before_save()
+        if not before or not before.get('cleared_xml'):
+            return
+        if (self.cleared_xml, self.cleared_xml_sha256, self.cleared_copy) != (
+            before.get('cleared_xml'),
+            before.get('cleared_xml_sha256'),
+            before.get('cleared_copy'),
+        ):
+            fthrow(
+                ft(
+                    "ZATCA's cleared copy of $invoice is kept as received and cannot be changed",
+                    invoice=self.sales_invoice,
+                ),
+                title=ft('This Action Is Not Allowed'),
+            )
+
+    def get_cleared_xml(self) -> str | None:
+        """ZATCA's cleared copy, or None when none is kept. A kept copy that no longer matches its fingerprint is
+        never used: it was changed after it was received."""
+        if not self.cleared_xml:
+            return None
+        if not cleared_copy.matches(self.cleared_xml, self.cleared_xml_sha256):
+            logger.error(f'The cleared copy of {self.name} does not match its fingerprint; it is not used')
+            return None
+        return self.cleared_xml
+
+    def get_legal_xml(self) -> str | None:
+        """The XML that is the invoice in law: ZATCA's cleared copy once kept (a standard invoice), else the XML signed
+        here (a simplified invoice, or a standard one whose copy is not kept). None for a copy changed after it was
+        received."""
+        if self.cleared_xml:
+            return self.get_cleared_xml()
+        return self.get_signed_xml()
+
+    @property
+    def legal_qr_code(self) -> str | None:
+        """The QR a printed invoice carries: the one in ZATCA's cleared copy once kept, else the one signed here. A
+        copy changed after it was received gives none, so the print shows its missing QR."""
+        if not self.cleared_xml:
+            return self.qr_code
+        xml = self.get_cleared_xml()
+        if xml is None:
+            return None
+        return cleared_copy.qr_from_xml(xml) or self.qr_code
 
     def _compute_sum_of_charges(self, taxes: list) -> float:
         total = 0.0
@@ -643,9 +750,11 @@ class SalesInvoiceAdditionalFields(Document):
 
     @property
     def qr_image_src(self) -> str | None:
-        if not self.qr_code:
+        # The printed QR (both ZATCA print formats read this): ZATCA's from its cleared copy once kept (ZR-960)
+        qr_code = self.legal_qr_code
+        if not qr_code:
             return None
-        qr = pyqrcode.create(self.qr_code)
+        qr = pyqrcode.create(qr_code)
         with BytesIO() as buffer:
             qr.png(buffer, scale=4)
             buffer.seek(0)
@@ -703,10 +812,12 @@ def download_xml(id: str):
     frappe.has_permission('Sales Invoice Additional Fields', throw=True)
 
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
+    # The invoice in law: ZATCA's cleared copy once kept (ZR-960), else the signed XML
+    xml = _legal_xml_or_throw(siaf)
 
     # Reference: https://frappeframework.com/docs/user/en/python-api/response
-    frappe.response.filename = siaf.name + '.xml'
-    frappe.response.filecontent = siaf.get_signed_xml()
+    frappe.response.filename = siaf.name + ('-cleared.xml' if siaf.cleared_xml else '.xml')
+    frappe.response.filecontent = xml
     frappe.response.type = 'download'
     frappe.response.display_content_as = 'attachment'
 
@@ -765,6 +876,30 @@ def fix_rejection(id: str, return_reason: str | None = None):
     frappe.msgprint(ft('Created $link', link=get_link_to_form('Sales Invoice Additional Fields', new_siaf.name)))
 
 
+def logged_answers(siaf_name: str) -> list[str]:
+    """ZATCA's answers to one record, as its integration logs keep them, newest first."""
+    return frappe.get_all(
+        'ZATCA Integration Log',
+        filters={'invoice_additional_fields_reference': siaf_name},
+        pluck='zatca_message',
+        order_by='creation desc',
+    )
+
+
+def _legal_xml_or_throw(siaf: SalesInvoiceAdditionalFields) -> str:
+    xml = siaf.get_legal_xml()
+    if xml is None and siaf.cleared_xml:
+        fthrow(
+            ft(
+                "ZATCA's cleared copy of $invoice no longer matches its fingerprint, so it is not used",
+                invoice=siaf.sales_invoice,
+            )
+        )
+    if xml is None:
+        fthrow(_('Could not find signed XML'))
+    return xml
+
+
 def _get_integration_status(code: int) -> ZatcaIntegrationStatus:
     # The map lives with the sending rules so it can be tested off a site: 401/403 (a refused certificate or secret)
     # are Resend, not Rejected (ZR-468); 400 stays Rejected
@@ -794,7 +929,8 @@ def download_zatca_pdf(id: str, print_format: str = 'ZATCA Phase 2 Print Format'
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
     sales_invoice_doc = cast(SalesInvoice, frappe.get_doc('Sales Invoice', siaf.sales_invoice))
     settings = ZATCABusinessSettings.for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
-    xml_content = siaf.get_signed_xml()
+    # The PDF/A-3 embeds the invoice in law: ZATCA's cleared copy of a standard invoice once kept (ZR-960)
+    xml_content = _legal_xml_or_throw(siaf)
     pdf_writer = PdfWriter()
     pdf_writer.add_metadata(
         {
