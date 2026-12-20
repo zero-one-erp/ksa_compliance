@@ -1739,3 +1739,17 @@ class TestIntegrationDetailsReport(_SendingTestCase):
         with self.assertRaises(frappe.PermissionError):
             self._listed_for(COMPANY)
         self.assertEqual(self._listed_for('_ZS Company B'), ['_ZS-RPT-OTHER'])
+        with self.assertRaises(frappe.PermissionError):
+            self._summary(COMPANY)  # the summary report reads the same way
+
+    def _summary(self, company):
+        from ksa_compliance.ksa_compliance.report.zatca_integration_summary import zatca_integration_summary as report
+
+        day = str(self.day.date())
+        filters = {'from_date_filter': day, 'to_date_filter': day, 'company_filter': company}
+        _columns, data, *_rest = report.execute(filters)
+        return {row['integration_status']: row['records_count'] for row in data}
+
+    def test_the_summary_counts_the_chosen_days_only(self):
+        # the to date ran a day over here too; the next day's rejection is not counted
+        self.assertEqual(self._summary(COMPANY), {'Rejected': 1, 'Accepted': 1})

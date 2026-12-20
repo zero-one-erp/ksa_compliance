@@ -86,7 +86,7 @@ Get Production CSID,Get Production CSID
 "If left empty, JRE 11 will be downloaded from <a href=""https://github.com/adoptium/temurin11-binaries/releases/download/jdk-11.0.23%2B9/OpenJDK11U-jre_x64_linux_hotspot_11.0.23_9.tar.gz"">https://github.com/adoptium/temurin11-binaries/releases/download/jdk-11.0.23+9/OpenJDK11U-jre_x64_linux_hotspot_11.0.23_9.tar.gz</a>","If left empty, JRE 11 will be downloaded from <a href=""https://github.com/adoptium/temurin11-binaries/releases/download/jdk-11.0.23%2B9/OpenJDK11U-jre_x64_linux_hotspot_11.0.23_9.tar.gz"">https://github.com/adoptium/temurin11-binaries/releases/download/jdk-11.0.23+9/OpenJDK11U-jre_x64_linux_hotspot_11.0.23_9.tar.gz</a>"
 "If left empty, the CLI will be downloaded from <a href=""https://github.com/lavaloon-eg/zatca-cli/releases/download/2.0.0/zatca-cli-2.0.0.zip"">https://github.com/lavaloon-eg/zatca-cli/releases/download/2.0.0/zatca-cli-2.0.0.zip</a>","If left empty, the CLI will be downloaded from <a href=""https://github.com/lavaloon-eg/zatca-cli/releases/download/2.0.0/zatca-cli-2.0.0.zip"">https://github.com/lavaloon-eg/zatca-cli/releases/download/2.0.0/zatca-cli-2.0.0.zip</a>"
 Integration,Integration
-Integration Status,Integration Status
+Integration Status,حالة التكامل
 Invoice,فاتورة
 Invoice Additional Fields Reference,Invoice Additional Fields Reference
 Invoice Counter,Invoice Counter
@@ -511,3 +511,13 @@ ZATCA rejected the invoice; correct it and send it again,رفضت زاتكا ا�
 ZATCA had switched clearance off; the invoice was not cleared,كانت زاتكا قد أوقفت الاعتماد؛ لم تُعتمد الفاتورة
 ZATCA did not take the invoice,لم تقبل زاتكا الفاتورة
 "Not sent: a problem on this side stopped it before ZATCA was asked (the ZATCA settings, the certificate or the invoice data); see the Error Log",لم تُرسل: أوقفتها مشكلة من جهتنا قبل سؤال زاتكا (إعدادات زاتكا أو الشهادة أو بيانات الفاتورة)؛ راجع سجل الأخطاء
+Net Amount,المبلغ قبل الضريبة
+ZATCA Integration Status,حالة التكامل مع زاتكا
+Grand Total,الإجمالي شامل الضريبة
+Number of records,عدد السجلات
+Total Number of invoices,عدد الفواتير
+Net Total Amount,إجمالي المبلغ قبل الضريبة
+VAT Total Amount,إجمالي ضريبة القيمة المضافة
+Grand Total Amount,الإجمالي الكلي شامل الضريبة
+From Date,من تاريخ
+To Date,إلى تاريخ

@@ -509,6 +509,39 @@ class TestArabic(unittest.TestCase):
         missing = [m for m in messages if not arabic.get(m) or arabic[m] == m]
         self.assertEqual(missing, [])
 
+    def _report_files(self):
+        folder = os.path.join(self.HERE, 'ksa_compliance', 'report')
+        for name in sorted(os.listdir(folder)):
+            base = os.path.join(folder, name, name)
+            if os.path.exists(f'{base}.py'):
+                yield name, f'{base}.py', f'{base}.json'
+
+    def test_every_report_label_is_translatable_and_has_arabic(self):
+        # A report's column labels, summary labels, chart titles and filter labels are what an admin reads: each a
+        # _() of a fixed text (never a bare string, which Frappe shows in English only), each with Arabic in ar.csv
+        arabic = self._arabic()
+        bare, texts = [], set()
+        for name, py, js in self._report_files():
+            texts.update(self._messages_of(os.path.relpath(py, self.HERE)))
+            with open(py, encoding='utf-8') as f:
+                tree = ast.parse(f.read())
+            for node in ast.walk(tree):
+                pairs = []
+                if isinstance(node, ast.Dict):
+                    pairs = [(k.value, v) for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant)]
+                elif isinstance(node, ast.Call):
+                    pairs = [(k.arg, k.value) for k in node.keywords]
+                for key, value in pairs:
+                    if key in ('label', 'title') and isinstance(value, ast.Constant) and isinstance(value.value, str):
+                        bare.append(f'{name}: {value.value}')
+            with open(js, encoding='utf-8') as f:
+                report = json.load(f)
+            texts.update(d['label'] for d in report.get('filters', []) + report.get('columns', []) if d.get('label'))
+        self.assertEqual(bare, [])
+        self.assertIn('ZATCA Integration Status', texts)  # the details report's column, read through _()
+        missing = sorted(t for t in texts if not arabic.get(t) or arabic[t] == t)
+        self.assertEqual(missing, [])
+
     def test_every_new_field_has_arabic(self):
         arabic = self._arabic()
         missing = [t for t in self._field_texts() if not arabic.get(t) or arabic[t] == t]
