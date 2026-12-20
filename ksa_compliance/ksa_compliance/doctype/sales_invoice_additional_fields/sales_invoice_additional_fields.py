@@ -837,6 +837,11 @@ def is_b2b_customer(customer: Customer) -> bool:
 
 @frappe.whitelist()
 def get_zatca_integration_status(invoice_id: str, doctype: Literal['Sales Invoice', 'POS Invoice', 'Payment Entry']):
+    # ZR-2709: only for whoever may read the invoice itself (its callers are ksa's Sales Invoice and Payment Entry
+    # forms, opened by such a user); the status read below needs no right on this record doctype
+    if doctype not in ('Sales Invoice', 'POS Invoice', 'Payment Entry'):
+        frappe.throw(_('Not permitted'), frappe.PermissionError)
+    frappe.has_permission(doctype, 'read', doc=invoice_id, throw=True)
     integration_status = frappe.db.get_value(
         'Sales Invoice Additional Fields',
         {'sales_invoice': invoice_id, 'invoice_doctype': doctype, 'is_latest': 1},

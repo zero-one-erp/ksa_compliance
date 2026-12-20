@@ -1,5 +1,6 @@
 """ZR-2707: ZATCA's answer is never written to the ksa log (a clearance answer carries the whole cleared invoice); the
 integration log keeps it. ZR-2708: the XML and PDF/A-3 downloads check the record itself, so user permissions apply.
+ZR-2709: an invoice's ZATCA status only for whoever may read that invoice.
 ZATCA is never called: requests.post is stood in for with a real requests Response. On ZeroneSiteTestCase, not
 FrappeTestCase: see zerone_test_support.py."""
 
@@ -140,3 +141,59 @@ class TestDownloadsCheckTheRecord(ZeroneSiteTestCase):
         ):
             siaf_module.download_zatca_pdf('_ZL-UNIT-B-SIAF')
         convert.assert_not_called()
+
+
+class TestTheStatusNeedsTheInvoice(ZeroneSiteTestCase):
+    """ZR-2709: the ZATCA status of an invoice, as the Sales Invoice and Payment Entry forms show it, only for whoever
+    may read that invoice; a normal user who reads it (no right on the record doctype) still sees it."""
+
+    USER = '_zl-clerk@example.invalid'
+
+    def setUp(self):
+        super().setUp()
+        for company in ('_ZL Company', '_ZL Other Company'):
+            invoice = frappe.new_doc('Sales Invoice')
+            invoice.name, invoice.company, invoice.customer = f'{company}-INV', company, '_ZL Customer'
+            invoice.posting_date, invoice.docstatus = now_datetime().date(), 1
+            invoice.db_insert()
+            siaf = frappe.new_doc(SIAF)
+            siaf.name, siaf.sales_invoice, siaf.invoice_doctype = f'{company}-SIAF', f'{company}-INV', 'Sales Invoice'
+            siaf.integration_status, siaf.docstatus, siaf.is_latest = 'Accepted', 1, 1
+            siaf.db_insert()
+
+        user = frappe.new_doc('User')
+        user.name = user.email = self.USER
+        user.first_name, user.enabled, user.user_type = 'clerk', 1, 'System User'
+        user.db_insert()
+        role = frappe.new_doc('Has Role')
+        role.name, role.parent, role.parenttype, role.parentfield, role.idx, role.role = (
+            f'{self.USER}-Accounts User', self.USER, 'User', 'roles', 1, 'Accounts User'
+        )
+        role.db_insert()
+        permission = frappe.new_doc('User Permission')
+        permission.name = f'{self.USER}-company'
+        permission.user, permission.allow, permission.for_value = self.USER, 'Company', '_ZL Company'
+        permission.apply_to_all_doctypes, permission.hide_descendants = 1, 0
+        permission.db_insert()
+        frappe.cache.hdel('user_permissions', self.USER)
+        self.addCleanup(frappe.cache.hdel, 'user_permissions', self.USER)
+        frappe.set_user(self.USER)
+
+    def tearDown(self):
+        frappe.local.message_log = []
+        super().tearDown()
+
+    def test_a_user_who_reads_the_invoice_sees_its_status(self):
+        self.assertFalse(frappe.has_permission(SIAF, 'read'))  # no right on the record doctype is needed
+        siaf_module.get_zatca_integration_status('_ZL Company-INV', 'Sales Invoice')
+        self.assertEqual(frappe.response['integration_status'], 'Accepted')
+
+    def test_another_companys_invoice_is_refused(self):
+        frappe.response['integration_status'] = ''
+        with self.assertRaises(frappe.PermissionError):
+            siaf_module.get_zatca_integration_status('_ZL Other Company-INV', 'Sales Invoice')
+        self.assertEqual(frappe.response['integration_status'], '')
+
+    def test_only_the_three_invoice_doctypes(self):
+        with self.assertRaises(frappe.PermissionError):
+            siaf_module.get_zatca_integration_status(self.USER, 'User')
