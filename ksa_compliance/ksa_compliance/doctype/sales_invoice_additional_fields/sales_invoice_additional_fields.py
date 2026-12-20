@@ -702,13 +702,10 @@ def download_xml(id: str):
     Frappe doesn't know how to display an XML field without escaping it, so we made the field hidden. The only way
     for users to view the XML is to download it through this endpoint
     """
-    # The record itself, so user permissions apply (ZR-2708), not only the doctype-level read right
-    frappe.has_permission('Sales Invoice Additional Fields', doc=id, throw=True)
+    # ZR-2708: the record itself, so user permissions apply, and the read right on its invoice: the XML is the invoice
+    _check_the_record_and_its_invoice(id, 'read')
 
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
-    # ZR-2708: the XML is the invoice, so the read right on the invoice itself (its link is dynamic: the record check
-    # above never sees a user permission on it)
-    _check_the_invoice(siaf, 'read')
 
     # Reference: https://frappeframework.com/docs/user/en/python-api/response
     frappe.response.filename = siaf.name + '.xml'
@@ -717,12 +714,21 @@ def download_xml(id: str):
     frappe.response.display_content_as = 'attachment'
 
 
-def _check_the_invoice(siaf: SalesInvoiceAdditionalFields, ptype: str) -> None:
-    """The right on the invoice the record is for, its user permissions included (ZR-2708, ZR-2711, ZR-2712). Both
-    links are required fields: a record missing either is refused, never checked at the doctype level only."""
-    if not siaf.invoice_doctype or not siaf.sales_invoice:
+def _check_the_invoice(invoice_doctype: str | None, invoice: str | None, ptype: str) -> None:
+    """The right on the invoice a record is for, its user permissions included (ZR-2708, ZR-2711, ZR-2712). The
+    record's link to it is dynamic, so a check on the record never sees a user permission on the invoice. Both links
+    are required fields: a record missing either is refused, never checked at the doctype level only."""
+    if not invoice_doctype or not invoice:
         frappe.throw(_('Not permitted'), frappe.PermissionError)
-    frappe.has_permission(siaf.invoice_doctype, ptype, doc=siaf.sales_invoice, throw=True)
+    frappe.has_permission(invoice_doctype, ptype, doc=invoice, throw=True)
+
+
+def _check_the_record_and_its_invoice(id: str, ptype: str) -> None:
+    frappe.has_permission('Sales Invoice Additional Fields', doc=id, throw=True)
+    invoice_doctype, invoice = frappe.db.get_value(
+        'Sales Invoice Additional Fields', id, ['invoice_doctype', 'sales_invoice']
+    ) or (None, None)
+    _check_the_invoice(invoice_doctype, invoice, ptype)
 
 
 @frappe.whitelist()
@@ -734,7 +740,7 @@ def fix_rejection(id: str, return_reason: str | None = None):
     # ZR-2712: fixing a rejection makes and sends the invoice's e-invoice again, so it needs the right that issued it,
     # on this invoice itself (its user permissions included): submit, as zerone_theme's own gate asks. The read above
     # stays doctype-level: the theme grants it for this one call, and a record-level read would not see that grant.
-    _check_the_invoice(siaf, 'submit')
+    _check_the_invoice(siaf.invoice_doctype, siaf.sales_invoice, 'submit')
     if siaf.precomputed_invoice:
         fthrow(ft('Cannot fix rejection for a precomputed invoice from Desk'))
 
@@ -812,7 +818,7 @@ def download_zatca_pdf(id: str, print_format: str = 'ZATCA Phase 2 Print Format'
 
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
     # ZR-2711: the invoice is printed, so the print right on the invoice itself, and as its own doctype
-    _check_the_invoice(siaf, 'print')
+    _check_the_invoice(siaf.invoice_doctype, siaf.sales_invoice, 'print')
     sales_invoice_doc = frappe.get_doc(siaf.invoice_doctype, siaf.sales_invoice)
     settings = ZATCABusinessSettings.for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
     xml_content = siaf.get_signed_xml()
