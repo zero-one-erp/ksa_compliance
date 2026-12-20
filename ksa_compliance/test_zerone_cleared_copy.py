@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import tempfile
+import uuid as uuid_module
 from unittest import mock
 
 import frappe
@@ -74,12 +75,17 @@ def _invoice(name=INVOICE):
     doc.db_insert()
 
 
+def _uuid(name=RECORD):
+    """Each record its own UUID (the field is unique): RECORD's is UUID, another's is derived from its name."""
+    return UUID if name == RECORD else str(uuid_module.uuid5(uuid_module.NAMESPACE_URL, f'zerone-test:{name}'))
+
+
 def _siaf(name=RECORD, invoice=INVOICE, status='Ready For Batch', docstatus=0, transaction='0100000', **values):
     doc = frappe.new_doc(SIAF)
     doc.name, doc.sales_invoice, doc.invoice_doctype = name, invoice, 'Sales Invoice'
     doc.integration_status, doc.docstatus, doc.is_latest = status, docstatus, 1
-    doc.invoice_type_transaction, doc.uuid, doc.qr_code = transaction, UUID, SIGNED_QR
-    doc.invoice_xml = SIGNED_XML
+    doc.invoice_type_transaction, doc.uuid, doc.qr_code = transaction, _uuid(name), SIGNED_QR
+    doc.invoice_xml = _xml(uuid=_uuid(name), qr=SIGNED_QR)  # what was signed and sent for this record
     doc.update(values)
     doc.db_insert()
 
@@ -388,6 +394,14 @@ class TestTheCopyNeverChanges(_ClearedCopyTestCase):
             self.assertIsNone(frappe.get_doc(SIAF, RECORD).get_cleared_xml())
         self.assertTrue(log_error.call_args.kwargs['defer_insert'])
 
+    def test_a_real_save_of_the_submitted_record_cannot_change_it(self):
+        # Review N9: Frappe's own update-after-submit check, through save()
+        doc = frappe.get_doc(SIAF, RECORD)
+        doc.cleared_xml = _xml(qr='T1RIRVI=')
+        with self.assertRaises(frappe.UpdateAfterSubmitError):
+            doc.save(ignore_permissions=True)
+        self.assertEqual(frappe.db.get_value(SIAF, RECORD, 'cleared_xml'), _xml())
+
 
 class TestOnlyAFinalCopyIsUsed(_ClearedCopyTestCase):
     """Review r2 N-a: a held copy is used for the print and the downloads only on a submitted record marked «Cleared
@@ -420,14 +434,6 @@ class TestOnlyAFinalCopyIsUsed(_ClearedCopyTestCase):
         doc = self._held(docstatus=1, cleared_copy=cleared_copy.KEPT)
         self.assertEqual((doc.get_legal_xml(), doc.legal_qr_code), (_xml(), ZATCA_QR))
 
-    def test_a_real_save_of_the_submitted_record_cannot_change_it(self):
-        # Review N9: Frappe's own update-after-submit check, through save()
-        doc = frappe.get_doc(SIAF, RECORD)
-        doc.cleared_xml = _xml(qr='T1RIRVI=')
-        with self.assertRaises(frappe.UpdateAfterSubmitError):
-            doc.save(ignore_permissions=True)
-        self.assertEqual(frappe.db.get_value(SIAF, RECORD, 'cleared_xml'), _xml())
-
 
 class TestADraftSave(_ClearedCopyTestCase):
     def test_a_draft_save_cannot_set_replace_or_clear_the_copy(self):
@@ -456,12 +462,14 @@ class TestADraftSave(_ClearedCopyTestCase):
 
 class TestBackfill(_ClearedCopyTestCase):
     def test_cleared_records_take_their_copy_from_their_logs_or_are_marked_missing(self):
+        # Each record has its own UUID, and ZATCA's copy for it carries that UUID
+        logged = _xml(uuid=_uuid('_ZC-SIAF-LOGGED'))
         _siaf('_ZC-SIAF-LOGGED', status='Accepted', docstatus=1)
-        _log(_cleared_answer(), record='_ZC-SIAF-LOGGED')
+        _log(_cleared_answer(logged), record='_ZC-SIAF-LOGGED')
         _siaf('_ZC-SIAF-OLD', status='Accepted', docstatus=1, invoice_xml=None)  # XML kept as an attachment
-        _log(_cleared_answer(), record='_ZC-SIAF-OLD')
-        _siaf('_ZC-SIAF-OTHER', status='Accepted', docstatus=1)
-        _log(_cleared_answer(_xml(invoice_id='_ZC-INV-2')), record='_ZC-SIAF-OTHER')
+        _log(_cleared_answer(_xml(uuid=_uuid('_ZC-SIAF-OLD'))), record='_ZC-SIAF-OLD')
+        _siaf('_ZC-SIAF-OTHER', status='Accepted', docstatus=1)  # its copy is of another invoice number
+        _log(_cleared_answer(_xml(uuid=_uuid('_ZC-SIAF-OTHER'), invoice_id='_ZC-INV-2')), record='_ZC-SIAF-OTHER')
         _siaf('_ZC-SIAF-LOST', status='Duplicate', docstatus=1)
         _log('{"clearanceStatus": "NOT_CLEARED"}', record='_ZC-SIAF-LOST', status='Duplicate')
         _siaf('_ZC-SIAF-SIMPLE', status='Accepted', docstatus=1, transaction='0200000')
@@ -474,7 +482,7 @@ class TestBackfill(_ClearedCopyTestCase):
 
         self.assertEqual(
             frappe.db.get_value(SIAF, '_ZC-SIAF-LOGGED', ['cleared_copy', 'cleared_xml', 'cleared_xml_sha256']),
-            (cleared_copy.KEPT, _xml(), cleared_copy.fingerprint(_xml())),
+            (cleared_copy.KEPT, logged, cleared_copy.fingerprint(logged)),
         )
         self.assertEqual(frappe.db.get_value(SIAF, '_ZC-SIAF-OLD', 'cleared_copy'), cleared_copy.KEPT)
         self.assertEqual(frappe.db.get_value(SIAF, '_ZC-SIAF-OTHER', 'cleared_copy'), cleared_copy.MISSING)
