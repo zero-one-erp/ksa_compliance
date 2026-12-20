@@ -19,9 +19,10 @@ _spec.loader.exec_module(cc)
 DOCTYPE = PACKAGE / 'ksa_compliance' / 'doctype' / 'sales_invoice_additional_fields'
 UUID = '3cf5ee18-ee25-44ea-a444-2c37ba7f28be'
 QR = 'WkFUQ0EtU1RBTVBFRA=='
+ID = 'INV-1'
 
 
-def _xml(uuid=UUID, qr=QR, root='Invoice'):
+def _xml(uuid=UUID, qr=QR, root='Invoice', invoice_id=ID):
     reference = (
         '<cac:AdditionalDocumentReference><cbc:ID>QR</cbc:ID><cac:Attachment>'
         f'<cbc:EmbeddedDocumentBinaryObject mimeCode="text/plain">{qr}</cbc:EmbeddedDocumentBinaryObject>'
@@ -31,7 +32,7 @@ def _xml(uuid=UUID, qr=QR, root='Invoice'):
     )
     return (
         f'<?xml version="1.0" encoding="UTF-8"?><{root} xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" '
-        f'xmlns:cac="{cc.CAC}" xmlns:cbc="{cc.CBC}"><cbc:ID>INV-1</cbc:ID><cbc:UUID>{uuid}</cbc:UUID>'
+        f'xmlns:cac="{cc.CAC}" xmlns:cbc="{cc.CBC}"><cbc:ID>{invoice_id}</cbc:ID><cbc:UUID>{uuid}</cbc:UUID>'
         '<cac:AdditionalDocumentReference><cbc:ID>ICV</cbc:ID><cbc:UUID>7</cbc:UUID></cac:AdditionalDocumentReference>'
         f'{reference}</{root}>'
     )
@@ -48,41 +49,74 @@ def _b64(text):
 
 class Decode(unittest.TestCase):
     def test_zatcas_copy_of_this_invoice_is_kept_as_received(self):
-        self.assertEqual(cc.decode(_b64(_xml()), UUID), (_xml(), None))
+        self.assertEqual(cc.decode(_b64(_xml()), UUID, ID), (_xml(), None))
 
     def test_line_breaks_in_the_base64_are_read(self):
         encoded = _b64(_xml())
         wrapped = '\n'.join(encoded[i : i + 76] for i in range(0, len(encoded), 76))
-        self.assertEqual(cc.decode(wrapped, UUID), (_xml(), None))
+        self.assertEqual(cc.decode(wrapped, UUID, ID), (_xml(), None))
 
     def test_a_copy_of_another_invoice_is_refused(self):
-        self.assertEqual(cc.decode(_b64(_xml(uuid='other')), UUID), (None, cc.OTHER_INVOICE))
-        self.assertEqual(cc.decode(_b64(_xml()), ''), (None, cc.OTHER_INVOICE))
-        self.assertEqual(cc.decode(_b64(_xml()), None), (None, cc.OTHER_INVOICE))
+        self.assertEqual(cc.decode(_b64(_xml(uuid='other')), UUID, ID), (None, cc.OTHER_INVOICE))
+        self.assertEqual(cc.decode(_b64(_xml()), '', ID), (None, cc.OTHER_INVOICE))
+        self.assertEqual(cc.decode(_b64(_xml()), None, ID), (None, cc.OTHER_INVOICE))
+
+    def test_a_copy_with_another_invoice_number_is_refused(self):
+        self.assertEqual(cc.decode(_b64(_xml(invoice_id='INV-2')), UUID, ID), (None, cc.OTHER_INVOICE_ID))
+        self.assertEqual(cc.decode(_b64(_xml()), UUID, None), (None, cc.OTHER_INVOICE_ID))
+        self.assertEqual(cc.decode(_b64(_xml()), UUID, ''), (None, cc.OTHER_INVOICE_ID))
 
     def test_what_is_not_an_invoice_is_refused(self):
-        self.assertEqual(cc.decode(None, UUID), (None, cc.NO_COPY))
-        self.assertEqual(cc.decode('', UUID), (None, cc.NO_COPY))
-        self.assertEqual(cc.decode('not base64 at all!', UUID), (None, cc.UNREADABLE))
-        self.assertEqual(cc.decode(base64.b64encode(b'\xff\xfe').decode(), UUID), (None, cc.UNREADABLE))
-        self.assertEqual(cc.decode(_b64('<Invoice'), UUID), (None, cc.NOT_AN_INVOICE))
-        self.assertEqual(cc.decode(_b64(_xml(root='Order')), UUID), (None, cc.NOT_AN_INVOICE))
-        entity = '<!DOCTYPE Invoice [<!ENTITY x "x">]>' + _xml().split('?>', 1)[1]
-        self.assertEqual(cc.decode(_b64(entity), UUID), (None, cc.NOT_AN_INVOICE))
+        self.assertEqual(cc.decode(None, UUID, ID), (None, cc.NO_COPY))
+        self.assertEqual(cc.decode('', UUID, ID), (None, cc.NO_COPY))
+        self.assertEqual(cc.decode('not base64 at all!', UUID, ID), (None, cc.UNREADABLE))
+        self.assertEqual(cc.decode(base64.b64encode(b'\xff\xfe').decode(), UUID, ID), (None, cc.UNREADABLE))
+        self.assertEqual(cc.decode(_b64('<Invoice'), UUID, ID), (None, cc.NOT_AN_INVOICE))
+        self.assertEqual(cc.decode(_b64(_xml(root='Order')), UUID, ID), (None, cc.NOT_AN_INVOICE))
+
+    def test_a_document_type_or_an_entity_is_refused_by_the_parser(self):
+        body = _xml().split('?>', 1)[1]
+        internal = '<!DOCTYPE Invoice [<!ENTITY l9 "INV-1">]>' + body.replace('>INV-1<', '>&l9;<', 1)
+        self.assertEqual(cc.decode(_b64(internal), UUID, ID), (None, cc.NOT_AN_INVOICE))
+        self.assertIsNone(cc.parse(internal.encode('utf-8')))
+        self.assertIsNone(cc.parse(('<!DOCTYPE Invoice>' + body).encode('utf-8')))  # a bare document type too
+        external = '<!DOCTYPE Invoice [<!ENTITY x SYSTEM "file:///etc/hostname">]>' + body.replace('>INV-1<', '>&x;<', 1)
+        self.assertIsNone(cc.parse(external.encode('utf-8')))
+        # an entity that was never declared is not expanded either
+        self.assertIsNone(cc.parse(body.replace('>INV-1<', '>&x;<', 1).encode('utf-8')))
+
+    def test_utf16_without_a_bom_is_refused(self):
+        # Review B1: ASCII + NUL bytes are valid UTF-8, and expat would read the bytes as UTF-16 and expand the entity
+        body = _xml().split('?>', 1)[1]
+        internal = '<!DOCTYPE Invoice [<!ENTITY l9 "INV-1">]>' + body.replace('>INV-1<', '>&l9;<', 1)
+        for text in (internal, _xml().replace('UTF-8', 'UTF-16'), body):
+            for codec in ('utf-16-le', 'utf-16-be'):
+                raw = text.encode(codec)
+                self.assertEqual(cc.check(raw, UUID, ID), (None, cc.NOT_AN_INVOICE), codec)
+                self.assertEqual(cc.decode(base64.b64encode(raw).decode(), UUID, ID), (None, cc.NOT_AN_INVOICE))
+
+    def test_only_utf8_is_read(self):
+        self.assertIsNone(cc.parse(_xml().replace('UTF-8', 'ISO-8859-1').encode('utf-8')))
+        self.assertIsNone(cc.parse(_xml().encode('utf-8') + b'\x00'))
+        self.assertIsNone(cc.parse(_xml().encode('utf-8').replace(b'INV-1', b'INV-\xe9')))  # Latin-1, not UTF-8
+        self.assertIsNotNone(cc.parse(_xml().replace('UTF-8', 'utf8').encode('utf-8')))
+        self.assertIsNotNone(cc.parse(b'\xef\xbb\xbf' + _xml().encode('utf-8')))  # a UTF-8 BOM is fine
+        arabic = _xml(invoice_id='ف-1')
+        self.assertEqual(cc.check(arabic.encode('utf-8'), UUID, 'ف-1'), (arabic, None))
 
     def test_notes_are_kept_too(self):
         for root in ('CreditNote', 'DebitNote'):
-            self.assertEqual(cc.decode(_b64(_xml(root=root)), UUID)[1], None, root)
+            self.assertEqual(cc.decode(_b64(_xml(root=root)), UUID, ID)[1], None, root)
 
 
 class Answers(unittest.TestCase):
     def test_the_copy_is_read_from_zatcas_raw_answer(self):
         answer = json.dumps({'clearanceStatus': 'CLEARED', 'clearedInvoice': _b64(_xml())})
-        self.assertEqual(cc.copy_from_answer(answer, UUID), (_xml(), None))
+        self.assertEqual(cc.copy_from_answer(answer, UUID, ID), (_xml(), None))
 
     def test_an_answer_without_a_copy_says_so(self):
         for answer in (None, '', 'not json', '[]', '{"clearanceStatus": "NOT_CLEARED"}'):
-            self.assertEqual(cc.copy_from_answer(answer, UUID), (None, cc.NO_COPY), answer)
+            self.assertEqual(cc.copy_from_answer(answer, UUID, ID), (None, cc.NO_COPY), answer)
 
     def test_the_newest_answer_with_a_copy_is_taken(self):
         newer = _xml(qr='TkVXRVI=')
@@ -92,12 +126,12 @@ class Answers(unittest.TestCase):
             json.dumps({'clearedInvoice': _b64(newer)}),
             json.dumps({'clearedInvoice': _b64(_xml())}),
         ]
-        self.assertEqual(cc.first_copy(answers, UUID), (newer, None))
+        self.assertEqual(cc.first_copy(answers, UUID, ID), (newer, None))
 
     def test_no_answer_with_a_copy_gives_the_newest_reason(self):
         answers = [json.dumps({'clearedInvoice': _b64(_xml(uuid='other'))}), '{}']
-        self.assertEqual(cc.first_copy(answers, UUID), (None, cc.OTHER_INVOICE))
-        self.assertEqual(cc.first_copy([], UUID), (None, cc.NO_COPY))
+        self.assertEqual(cc.first_copy(answers, UUID, ID), (None, cc.OTHER_INVOICE))
+        self.assertEqual(cc.first_copy([], UUID, ID), (None, cc.NO_COPY))
 
 
 class FingerprintAndQr(unittest.TestCase):
@@ -109,12 +143,22 @@ class FingerprintAndQr(unittest.TestCase):
         self.assertFalse(cc.matches(_xml(qr='Rk9SR0VE'), stored))
         self.assertFalse(cc.matches(_xml(), None))
         self.assertFalse(cc.matches(None, stored))
+        # Review N2: a stored value that is not ASCII fails closed instead of raising
+        self.assertFalse(cc.matches(_xml(), 'ب' * 64))
+        self.assertFalse(cc.matches(_xml(), 42))
 
     def test_the_qr_is_read_from_the_copy(self):
         self.assertEqual(cc.qr_from_xml(_xml()), QR)
         self.assertIsNone(cc.qr_from_xml(_xml(qr='')))
         self.assertIsNone(cc.qr_from_xml('<Invoice'))
         self.assertIsNone(cc.qr_from_xml(None))
+        self.assertEqual(cc.invoice_id(_xml()), ID)
+        self.assertIsNone(cc.invoice_id('<Invoice'))
+
+    def test_the_print_path_reads_through_the_same_guarded_parser(self):
+        body = _xml().split('?>', 1)[1]
+        self.assertIsNone(cc.qr_from_xml('<!DOCTYPE Invoice [<!ENTITY q "' + QR + '">]>' + body))
+        self.assertIsNone(cc.invoice_id('<!DOCTYPE Invoice [<!ENTITY i "INV-1">]>' + body))
 
 
 class Wiring(unittest.TestCase):

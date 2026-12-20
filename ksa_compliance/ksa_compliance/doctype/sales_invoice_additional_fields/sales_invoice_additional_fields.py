@@ -586,19 +586,28 @@ class SalesInvoiceAdditionalFields(Document):
         self, integration_status: str, zatca_message: Optional[str], cleared_invoice: Optional[str]
     ) -> None:
         """ZR-960: ZATCA's cleared copy of a standard invoice is the invoice in law. It is kept once, as received, with
-        its fingerprint; a record that already has one keeps it. When this answer has none (a Duplicate after a lost
-        answer, or an answer without a usable copy), the record's earlier answers are searched; when none has it, the
-        record is marked missing and an Error Log names the invoice for follow-up."""
-        if integration_status not in cleared_copy.CLEARED_STATUSES or self.cleared_xml:
+        its fingerprint, when its UUID and invoice number are those of the XML sent. A copy this record already holds
+        is kept only when it still passes the same checks. When this answer has none (a Duplicate after a lost answer,
+        or an answer without a usable copy), the record's earlier answers are searched; when none has it, the record
+        is marked missing and an Error Log names the invoice for follow-up."""
+        if integration_status not in cleared_copy.CLEARED_STATUSES:
             return
+        expected_id = cleared_copy.invoice_id(self.get_signed_xml())
+        if self.cleared_xml:
+            held, _held_reason = cleared_copy.check(self.cleared_xml.encode('utf-8'), self.uuid, expected_id)
+            if held is not None and cleared_copy.matches(self.cleared_xml, self.cleared_xml_sha256):
+                return
+            logger.warning(f'{self.name} held a cleared copy that fails its checks; it is not kept')
+            self.cleared_xml = self.cleared_xml_sha256 = None
         if cleared_invoice:
-            xml, reason = cleared_copy.decode(cleared_invoice, self.uuid)
+            xml, reason = cleared_copy.decode(cleared_invoice, self.uuid, expected_id)
         else:
-            xml, reason = cleared_copy.copy_from_answer(zatca_message, self.uuid)
+            xml, reason = cleared_copy.copy_from_answer(zatca_message, self.uuid, expected_id)
         if xml is None:
-            xml, _earlier_reason = cleared_copy.first_copy(logged_answers(self.name), self.uuid)
+            xml, _earlier_reason = cleared_copy.first_copy(logged_answers(self.name), self.uuid, expected_id)
         if xml is None:
             self.cleared_copy = cleared_copy.MISSING
+            self.flags.cleared_copy_written = self._cleared_copy_state()
             frappe.log_error(
                 title=ft('ZATCA Cleared Copy Missing'),
                 message=ft(
@@ -616,6 +625,12 @@ class SalesInvoiceAdditionalFields(Document):
         self.cleared_xml = xml
         self.cleared_xml_sha256 = cleared_copy.fingerprint(xml)
         self.cleared_copy = cleared_copy.KEPT
+        # The only values a save may bring for the cleared copy (validate)
+        self.flags.cleared_copy_written = self._cleared_copy_state()
+
+    def _cleared_copy_state(self, doc: Optional[Document] = None) -> tuple:
+        doc = doc or self
+        return tuple(doc.get(field) or '' for field in ('cleared_copy', 'cleared_xml', 'cleared_xml_sha256'))
 
     def _cleared_copy_values(self) -> dict:
         if not self.cleared_copy:
@@ -630,23 +645,33 @@ class SalesInvoiceAdditionalFields(Document):
         self._refuse_changing_the_cleared_copy()
 
     def _refuse_changing_the_cleared_copy(self) -> None:
-        """A kept cleared copy is never replaced or cleared through a save (db writes go only through
-        _keep_cleared_copy, which never replaces one, and the backfill patch, which writes blank records only)."""
+        """The cleared copy fields change through a save only to what _keep_cleared_copy wrote on this document (it
+        checks the copy against the invoice sent). Any other insert or save that sets, replaces or clears them is
+        refused; a submitted record is refused by Frappe as well (the fields are not allow_on_submit). The other db
+        writes are the send path's early commit of those same values and the backfill patch (blank records only)."""
         before = self.get_doc_before_save()
-        if not before or not before.get('cleared_xml'):
+        old = self._cleared_copy_state(before) if before else ('', '', '')
+        new = self._cleared_copy_state()
+        if new == old or new == self.flags.get('cleared_copy_written'):
             return
-        if (self.cleared_xml, self.cleared_xml_sha256, self.cleared_copy) != (
-            before.get('cleared_xml'),
-            before.get('cleared_xml_sha256'),
-            before.get('cleared_copy'),
-        ):
-            fthrow(
-                ft(
-                    "ZATCA's cleared copy of $invoice is kept as received and cannot be changed",
-                    invoice=self.sales_invoice,
-                ),
-                title=ft('This Action Is Not Allowed'),
-            )
+        fthrow(
+            ft(
+                "ZATCA's cleared copy of $invoice is kept as received and cannot be changed",
+                invoice=self.sales_invoice,
+            ),
+            title=ft('This Action Is Not Allowed'),
+        )
+
+    def _report_once(self, kind: str, title: str, message: str) -> None:
+        """One Error Log per record and kind of trouble, not one per print or download."""
+        key = f'ksa_compliance:cleared_copy:{kind}:{self.name}'
+        if frappe.cache.get_value(key):
+            return
+        logger.error(f'Cleared copy of {self.name}: {kind}')
+        frappe.log_error(
+            title=title, message=message, reference_doctype=self.invoice_doctype, reference_name=self.sales_invoice
+        )
+        frappe.cache.set_value(key, 1, expires_in_sec=7 * 24 * 3600)
 
     def get_cleared_xml(self) -> str | None:
         """ZATCA's cleared copy, or None when none is kept. A kept copy that no longer matches its fingerprint is
@@ -654,7 +679,16 @@ class SalesInvoiceAdditionalFields(Document):
         if not self.cleared_xml:
             return None
         if not cleared_copy.matches(self.cleared_xml, self.cleared_xml_sha256):
-            logger.error(f'The cleared copy of {self.name} does not match its fingerprint; it is not used')
+            self._report_once(
+                'changed',
+                ft('ZATCA Cleared Copy Changed'),
+                ft(
+                    "ZATCA's cleared copy of $invoice ($record) no longer matches its fingerprint, so it is not used: "
+                    'the print shows no QR and its downloads are refused.',
+                    invoice=self.sales_invoice,
+                    record=self.name,
+                ),
+            )
             return None
         return self.cleared_xml
 
@@ -668,14 +702,26 @@ class SalesInvoiceAdditionalFields(Document):
 
     @property
     def legal_qr_code(self) -> str | None:
-        """The QR a printed invoice carries: the one in ZATCA's cleared copy once kept, else the one signed here. A
-        copy changed after it was received gives none, so the print shows its missing QR."""
+        """The QR a printed invoice carries: the one in ZATCA's cleared copy once kept, else the one signed here. Once a
+        copy is kept, only its own QR is printed: a copy changed after it was received, or one without a QR, gives
+        none (the print shows its missing QR), never the QR signed here, which is not part of the invoice in law."""
         if not self.cleared_xml:
             return self.qr_code
         xml = self.get_cleared_xml()
         if xml is None:
             return None
-        return cleared_copy.qr_from_xml(xml) or self.qr_code
+        qr = cleared_copy.qr_from_xml(xml)
+        if not qr:
+            self._report_once(
+                'no_qr',
+                ft('ZATCA Cleared Copy Has No QR'),
+                ft(
+                    "ZATCA's cleared copy of $invoice ($record) carries no QR, so the print shows none.",
+                    invoice=self.sales_invoice,
+                    record=self.name,
+                ),
+            )
+        return qr
 
     def _compute_sum_of_charges(self, taxes: list) -> float:
         total = 0.0

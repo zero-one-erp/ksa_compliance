@@ -313,6 +313,11 @@ The cleared copy is not an invoice XML,النسخة المعتمدة ليست م
 The cleared copy is of another invoice (its UUID differs),النسخة المعتمدة لفاتورة أخرى (معرّف UUID مختلف)
 ZATCA's cleared copy of $invoice is kept as received and cannot be changed,نسخة $invoice المعتمدة من زاتكا محفوظة كما وردت ولا يمكن تغييرها
 "ZATCA's cleared copy of $invoice no longer matches its fingerprint, so it is not used",نسخة $invoice المعتمدة من زاتكا لم تعد تطابق بصمتها، لذا لا تُستخدم
+The cleared copy is of another invoice (its invoice number differs),النسخة المعتمدة لفاتورة أخرى (رقم الفاتورة مختلف)
+ZATCA Cleared Copy Changed,النسخة المعتمدة من زاتكا تغيّرت
+"ZATCA's cleared copy of $invoice ($record) no longer matches its fingerprint, so it is not used: the print shows no QR and its downloads are refused.",نسخة $invoice ($record) المعتمدة من زاتكا لم تعد تطابق بصمتها، لذا لا تُستخدم: لا تُظهر الطباعة رمز QR ويُرفض تنزيلها.
+ZATCA Cleared Copy Has No QR,النسخة المعتمدة من زاتكا بلا رمز QR
+"ZATCA's cleared copy of $invoice ($record) carries no QR, so the print shows none.",نسخة $invoice ($record) المعتمدة من زاتكا لا تحمل رمز QR، لذا لا تُظهر الطباعة أي رمز.
 "ZATCA's cleared copy of this standard invoice is not kept (ZATCA already had it from an earlier send, or its answer had no usable copy). Until it is, the print shows the QR signed here, not the QR ZATCA stamped. See the Error Log.",النسخة المعتمدة من زاتكا لهذه الفاتورة الضريبية غير محفوظة (كانت لدى زاتكا من إرسال سابق، أو لم يتضمن ردّها نسخة صالحة). وإلى أن تُحفظ، تُظهر الطباعة رمز QR الموقّع هنا لا الرمز الذي ختمته زاتكا. راجع سجل الأخطاء.
 General Feedback,ملاحظات عامة
 Compliance Issue,مشكلة في الامتثال

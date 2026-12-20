@@ -38,16 +38,24 @@ SIGNED_QR = 'U0lHTkVELUhFUkU='  # the QR signed here
 ZATCA_QR = 'WkFUQ0EtU1RBTVBFRA=='  # the QR in ZATCA's cleared copy
 
 
-def _xml(uuid=UUID, qr=ZATCA_QR):
+def _xml(uuid=UUID, qr=ZATCA_QR, invoice_id=INVOICE):
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" '
         f'xmlns:cac="{cleared_copy.CAC}" xmlns:cbc="{cleared_copy.CBC}">'
-        f'<cbc:ID>{INVOICE}</cbc:ID><cbc:UUID>{uuid}</cbc:UUID>'
-        '<cac:AdditionalDocumentReference><cbc:ID>QR</cbc:ID><cac:Attachment>'
-        f'<cbc:EmbeddedDocumentBinaryObject mimeCode="text/plain">{qr}</cbc:EmbeddedDocumentBinaryObject>'
-        '</cac:Attachment></cac:AdditionalDocumentReference></Invoice>'
+        f'<cbc:ID>{invoice_id}</cbc:ID><cbc:UUID>{uuid}</cbc:UUID>'
+        + (
+            '<cac:AdditionalDocumentReference><cbc:ID>QR</cbc:ID><cac:Attachment>'
+            f'<cbc:EmbeddedDocumentBinaryObject mimeCode="text/plain">{qr}</cbc:EmbeddedDocumentBinaryObject>'
+            '</cac:Attachment></cac:AdditionalDocumentReference>'
+            if qr
+            else ''
+        )
+        + '</Invoice>'
     )
+
+
+SIGNED_XML = _xml(qr=SIGNED_QR)  # the XML sent: same UUID and invoice number
 
 
 def _b64(xml):
@@ -71,6 +79,7 @@ def _siaf(name=RECORD, invoice=INVOICE, status='Ready For Batch', docstatus=0, t
     doc.name, doc.sales_invoice, doc.invoice_doctype = name, invoice, 'Sales Invoice'
     doc.integration_status, doc.docstatus, doc.is_latest = status, docstatus, 1
     doc.invoice_type_transaction, doc.uuid, doc.qr_code = transaction, UUID, SIGNED_QR
+    doc.invoice_xml = SIGNED_XML
     doc.update(values)
     doc.db_insert()
 
@@ -109,12 +118,14 @@ class _ClearedCopyTestCase(ZeroneSiteTestCase):
         for patcher in (
             mock.patch.object(siaf_module.ZATCABusinessSettings, 'for_invoice', return_value=settings),
             mock.patch.object(SalesInvoiceAdditionalFields, '_get_buyer_doc', return_value=None),
-            mock.patch.object(SalesInvoiceAdditionalFields, 'get_signed_xml', return_value='<Invoice/>'),
+            mock.patch.object(SalesInvoiceAdditionalFields, 'get_signed_xml', return_value=SIGNED_XML),
             mock.patch.object(siaf_module, '_get_invoice_type', return_value=self.invoice_type),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
         _invoice()
+        for kind in ('changed', 'no_qr'):  # _report_once's marks live in Redis, outside the rollback
+            frappe.cache.delete_value(f'ksa_compliance:cleared_copy:{kind}:{RECORD}')
 
     def tearDown(self):
         frappe.local.message_log = []
@@ -209,6 +220,46 @@ class TestTheClearedCopyIsKept(_ClearedCopyTestCase):
         self.assertEqual(log_error.call_args.kwargs['reference_name'], INVOICE)
 
 
+    def test_a_copy_with_another_invoice_number_is_never_kept(self):
+        other = _xml(invoice_id='_ZC-INV-2')
+        doc, log_error = self._send(200, raw=_cleared_answer(other), cleared_invoice=_b64(other))
+        self.assertEqual(doc.cleared_copy, cleared_copy.MISSING)
+        self.assertIn(cleared_copy.OTHER_INVOICE_ID, log_error.call_args.kwargs['message'])
+
+    def test_a_copy_without_a_qr_prints_none_and_is_reported_once(self):
+        # Review N4: once a copy is kept only its own QR is printed, never the QR signed here
+        bare = _xml(qr='')
+        doc, _ = self._send(200, raw=_cleared_answer(bare), cleared_invoice=_b64(bare))
+        self.assertEqual(doc.cleared_copy, cleared_copy.KEPT)
+        with mock.patch.object(siaf_module.frappe, 'log_error') as log_error:
+            for _render in range(3):
+                self.assertIsNone(frappe.get_doc(SIAF, RECORD).legal_qr_code)
+        log_error.assert_called_once()
+        self.assertEqual(log_error.call_args.kwargs['title'], 'ZATCA Cleared Copy Has No QR')
+
+
+class TestADraftsHeldCopy(_ClearedCopyTestCase):
+    """Review N3: a copy a draft already holds is kept only when it passes the same checks as ZATCA's answer."""
+
+    def test_a_held_copy_that_fails_its_checks_is_replaced_by_zatcas(self):
+        forged = _xml(qr='Rk9SR0VE')
+        _siaf(cleared_copy=cleared_copy.KEPT, cleared_xml=forged, cleared_xml_sha256='0' * 64)
+        doc, _ = self._send(200, raw=_cleared_answer(), cleared_invoice=_b64(_xml()))
+        self.assertEqual((doc.cleared_xml, doc.cleared_xml_sha256), (_xml(), cleared_copy.fingerprint(_xml())))
+
+    def test_a_held_copy_of_another_invoice_is_replaced(self):
+        other = _xml(uuid='00000000-0000-4000-8000-000000000000')
+        _siaf(cleared_copy=cleared_copy.KEPT, cleared_xml=other, cleared_xml_sha256=cleared_copy.fingerprint(other))
+        doc, _ = self._send(200, raw=_cleared_answer(), cleared_invoice=_b64(_xml()))
+        self.assertEqual(doc.cleared_xml, _xml())
+
+    def test_a_held_copy_that_passes_is_kept(self):
+        _siaf(cleared_copy=cleared_copy.KEPT, cleared_xml=_xml(), cleared_xml_sha256=cleared_copy.fingerprint(_xml()))
+        later = _xml(qr='TEFURVI=')
+        doc, _ = self._send(200, raw=_cleared_answer(later), cleared_invoice=_b64(later))
+        self.assertEqual(doc.cleared_xml, _xml())
+
+
 class TestADuplicate(_ClearedCopyTestCase):
     """208/409: an earlier send reached ZATCA, usually after its answer was lost."""
 
@@ -286,30 +337,77 @@ class TestTheCopyNeverChanges(_ClearedCopyTestCase):
 
     def test_a_copy_changed_in_the_database_is_never_used(self):
         frappe.db.set_value(SIAF, RECORD, 'cleared_xml', _xml(qr='Rk9SR0VE'), update_modified=False)
+        with mock.patch.object(siaf_module.frappe, 'log_error') as log_error:
+            doc = frappe.get_doc(SIAF, RECORD)
+            self.assertIsNone(doc.get_cleared_xml())
+            self.assertIsNone(doc.legal_qr_code)  # the print shows its missing QR, never a QR ZATCA did not stamp
+            self.assertIsNone(doc.qr_image_src)
+            with self.assertRaises(frappe.ValidationError):
+                siaf_module.download_xml(RECORD)
+            self.assertIsNone(frappe.get_doc(SIAF, RECORD).legal_qr_code)  # another render
+        # Review N7: one Error Log for the record, not one per render
+        log_error.assert_called_once()
+        self.assertEqual(log_error.call_args.kwargs['title'], 'ZATCA Cleared Copy Changed')
+        self.assertNotIn('<Invoice', log_error.call_args.kwargs['message'])
+
+    def test_a_real_save_of_the_submitted_record_cannot_change_it(self):
+        # Review N9: Frappe's own update-after-submit check, through save()
         doc = frappe.get_doc(SIAF, RECORD)
-        self.assertIsNone(doc.get_cleared_xml())
-        self.assertIsNone(doc.legal_qr_code)  # the print shows its missing QR, never a QR ZATCA did not stamp
-        self.assertIsNone(doc.qr_image_src)
-        with self.assertRaises(frappe.ValidationError):
-            siaf_module.download_xml(RECORD)
+        doc.cleared_xml = _xml(qr='T1RIRVI=')
+        with self.assertRaises(frappe.UpdateAfterSubmitError):
+            doc.save(ignore_permissions=True)
+        self.assertEqual(frappe.db.get_value(SIAF, RECORD, 'cleared_xml'), _xml())
+
+
+class TestADraftSave(_ClearedCopyTestCase):
+    def test_a_draft_save_cannot_set_replace_or_clear_the_copy(self):
+        # Review N9: through save() on a draft, where Frappe's submit check does not apply
+        _siaf()
+        for change in (
+            {'cleared_copy': cleared_copy.KEPT, 'cleared_xml': _xml(), 'cleared_xml_sha256': cleared_copy.fingerprint(_xml())},
+            {'cleared_copy': cleared_copy.MISSING},
+        ):
+            doc = frappe.get_doc(SIAF, RECORD)
+            doc.update(change)
+            with self.assertRaisesRegex(frappe.ValidationError, 'cannot be changed'):
+                doc.save(ignore_permissions=True)
+        frappe.db.set_value(
+            SIAF,
+            RECORD,
+            {'cleared_copy': cleared_copy.KEPT, 'cleared_xml': _xml(), 'cleared_xml_sha256': cleared_copy.fingerprint(_xml())},
+            update_modified=False,
+        )
+        for change in ({'cleared_xml': _xml(qr='T1RIRVI=')}, {'cleared_xml': None, 'cleared_copy': ''}):
+            doc = frappe.get_doc(SIAF, RECORD)
+            doc.update(change)
+            with self.assertRaisesRegex(frappe.ValidationError, 'cannot be changed'):
+                doc.save(ignore_permissions=True)
 
 
 class TestBackfill(_ClearedCopyTestCase):
     def test_cleared_records_take_their_copy_from_their_logs_or_are_marked_missing(self):
         _siaf('_ZC-SIAF-LOGGED', status='Accepted', docstatus=1)
         _log(_cleared_answer(), record='_ZC-SIAF-LOGGED')
+        _siaf('_ZC-SIAF-OLD', status='Accepted', docstatus=1, invoice_xml=None)  # XML kept as an attachment
+        _log(_cleared_answer(), record='_ZC-SIAF-OLD')
+        _siaf('_ZC-SIAF-OTHER', status='Accepted', docstatus=1)
+        _log(_cleared_answer(_xml(invoice_id='_ZC-INV-2')), record='_ZC-SIAF-OTHER')
         _siaf('_ZC-SIAF-LOST', status='Duplicate', docstatus=1)
         _log('{"clearanceStatus": "NOT_CLEARED"}', record='_ZC-SIAF-LOST', status='Duplicate')
         _siaf('_ZC-SIAF-SIMPLE', status='Accepted', docstatus=1, transaction='0200000')
         _siaf('_ZC-SIAF-REJECTED', status='Rejected', docstatus=1)
 
-        backfill.execute()
+        with mock.patch.object(backfill, 'BATCH', 2):
+            backfill.execute()
+        self.assertGreaterEqual(frappe.db.commit.call_count, 3)  # Review B2: committed in batches (4 rows, 2 a batch, then the end)
         backfill.execute()  # runs again without change
 
         self.assertEqual(
             frappe.db.get_value(SIAF, '_ZC-SIAF-LOGGED', ['cleared_copy', 'cleared_xml', 'cleared_xml_sha256']),
             (cleared_copy.KEPT, _xml(), cleared_copy.fingerprint(_xml())),
         )
+        self.assertEqual(frappe.db.get_value(SIAF, '_ZC-SIAF-OLD', 'cleared_copy'), cleared_copy.KEPT)
+        self.assertEqual(frappe.db.get_value(SIAF, '_ZC-SIAF-OTHER', 'cleared_copy'), cleared_copy.MISSING)
         self.assertEqual(frappe.db.get_value(SIAF, '_ZC-SIAF-LOST', 'cleared_copy'), cleared_copy.MISSING)
         self.assertFalse(frappe.db.get_value(SIAF, '_ZC-SIAF-SIMPLE', 'cleared_copy'))
         self.assertFalse(frappe.db.get_value(SIAF, '_ZC-SIAF-REJECTED', 'cleared_copy'))
