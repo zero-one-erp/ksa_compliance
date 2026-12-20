@@ -16,7 +16,10 @@ frappe.ui.form.on('Sales Invoice', {
         });
     },
     async refresh(frm) {
-        await set_zatca_integration_status(frm)
+        // A new invoice is not saved yet, so it has no ZATCA status (ZR-2709)
+        if (!frm.is_new()) {
+            await set_zatca_integration_status(frm)
+        }
         await set_zatca_discount_reason(frm)
     },
 })

@@ -1,6 +1,8 @@
 """ZR-2707: ZATCA's answer is never written to the ksa log (a clearance answer carries the whole cleared invoice); the
 integration log keeps it. ZR-2708: the XML and PDF/A-3 downloads check the record itself, so user permissions apply.
-ZR-2709: an invoice's ZATCA status only for whoever may read that invoice.
+ZR-2709: an invoice's ZATCA status only for whoever may read that invoice; a missing or refused one answers alike.
+ZR-2710: the device XML download checks the record. ZR-2711: the PDF/A-3 needs print on the invoice, as its doctype.
+ZR-2712: fixing a rejection needs submit on the invoice. ZR-2713, ZR-2714: no answer body in the other logs.
 ZATCA is never called: requests.post is stood in for with a real requests Response. On ZeroneSiteTestCase, not
 FrappeTestCase: see zerone_test_support.py."""
 
@@ -188,12 +190,181 @@ class TestTheStatusNeedsTheInvoice(ZeroneSiteTestCase):
         siaf_module.get_zatca_integration_status('_ZL Company-INV', 'Sales Invoice')
         self.assertEqual(frappe.response['integration_status'], 'Accepted')
 
-    def test_another_companys_invoice_is_refused(self):
-        frappe.response['integration_status'] = ''
-        with self.assertRaises(frappe.PermissionError):
-            siaf_module.get_zatca_integration_status('_ZL Other Company-INV', 'Sales Invoice')
-        self.assertEqual(frappe.response['integration_status'], '')
+    def _status(self, name):
+        frappe.response['integration_status'] = 'unset'
+        frappe.local.message_log = []
+        siaf_module.get_zatca_integration_status(name, 'Sales Invoice')  # never raises for a name
+        return frappe.response['integration_status'], list(frappe.local.message_log)
+
+    def test_another_companys_invoice_gets_no_status(self):
+        self.assertEqual(self._status('_ZL Other Company-INV'), ('', []))
+
+    def test_a_new_unsaved_invoice_gets_no_status_and_no_error(self):
+        # Review r2 B1: the form's refresh of a new invoice asked with its temporary name and got «not found»
+        self.assertEqual(self._status('new-sales-invoice-zl1'), ('', []))
+
+    def test_a_missing_name_and_a_refused_one_answer_alike(self):
+        self.assertEqual(self._status('_ZL No Such-INV'), self._status('_ZL Other Company-INV'))
 
     def test_only_the_three_invoice_doctypes(self):
         with self.assertRaises(frappe.PermissionError):
             siaf_module.get_zatca_integration_status(self.USER, 'User')
+
+
+def _user(email, *roles):
+    user = frappe.new_doc('User')
+    user.name = user.email = email
+    user.first_name, user.enabled, user.user_type = email.split('@')[0], 1, 'System User'
+    user.db_insert()
+    for idx, role in enumerate(roles, start=1):
+        has_role = frappe.new_doc('Has Role')
+        has_role.name, has_role.parent, has_role.parenttype, has_role.parentfield, has_role.idx, has_role.role = (
+            f'{email}-{role}', email, 'User', 'roles', idx, role
+        )
+        has_role.db_insert()
+
+
+def _user_permission(user, allow, value):
+    permission = frappe.new_doc('User Permission')
+    permission.name = f'{user}-{allow}-{value}'
+    permission.user, permission.allow, permission.for_value = user, allow, value
+    permission.apply_to_all_doctypes, permission.hide_descendants = 1, 0
+    permission.db_insert()
+    frappe.cache.hdel('user_permissions', user)
+
+
+def _sales_invoice(name, doctype='Sales Invoice'):
+    invoice = frappe.new_doc(doctype)
+    invoice.name, invoice.company, invoice.customer = name, '_ZL Company', '_ZL Customer'
+    invoice.posting_date, invoice.docstatus = now_datetime().date(), 1
+    invoice.db_insert()
+
+
+def _siaf_for(name, invoice, doctype='Sales Invoice', status='Accepted'):
+    siaf = frappe.new_doc(SIAF)
+    siaf.name, siaf.sales_invoice, siaf.invoice_doctype = name, invoice, doctype
+    siaf.integration_status, siaf.docstatus, siaf.is_latest = status, 1, 1
+    siaf.invoice_xml = f'<Invoice>{invoice}</Invoice>'
+    siaf.db_insert()
+
+
+class _OneInvoiceUser(ZeroneSiteTestCase):
+    """A System Manager (read on the ksa records) and Accounts User (read, print and submit on invoices) whose user
+    permissions allow one Sales Invoice, _ZL-A-INV: a refusal of _ZL-B-INV comes from that permission only."""
+
+    USER = '_zl-one-invoice@example.invalid'
+
+    def setUp(self):
+        super().setUp()
+        for name in ('_ZL-A-INV', '_ZL-B-INV'):
+            _sales_invoice(name)
+        _user(self.USER, 'System Manager', 'Accounts User')
+        _user_permission(self.USER, 'Sales Invoice', '_ZL-A-INV')
+        self.addCleanup(frappe.cache.hdel, 'user_permissions', self.USER)
+
+    def tearDown(self):
+        frappe.local.message_log = []
+        super().tearDown()
+
+
+class TestPrecomputedDownloadChecksTheRecord(_OneInvoiceUser):
+    """ZR-2710: the device XML download checks the record, so its user permissions apply."""
+
+    def setUp(self):
+        super().setUp()
+        for invoice in ('_ZL-A-INV', '_ZL-B-INV'):
+            doc = frappe.new_doc('ZATCA Precomputed Invoice')
+            doc.name, doc.sales_invoice, doc.invoice_xml = f'{invoice}-PRE', invoice, f'<Invoice>{invoice}</Invoice>'
+            doc.db_insert()
+        frappe.set_user(self.USER)
+
+    def test_another_invoices_device_xml_is_refused(self):
+        from ksa_compliance.ksa_compliance.doctype.zatca_precomputed_invoice import zatca_precomputed_invoice
+
+        zatca_precomputed_invoice.download_xml('_ZL-A-INV-PRE')
+        self.assertEqual(frappe.response.filecontent, '<Invoice>_ZL-A-INV</Invoice>')
+        with self.assertRaises(frappe.PermissionError):
+            zatca_precomputed_invoice.download_xml('_ZL-B-INV-PRE')
+
+
+class TestThePdfChecksTheInvoice(_OneInvoiceUser):
+    """ZR-2711: the PDF/A-3 prints the invoice, so it needs the print right on that invoice, and prints its doctype."""
+
+    def _pdf(self, record):
+        with (
+            mock.patch.object(siaf_module.ZATCABusinessSettings, 'for_invoice', return_value=frappe._dict(
+                company='_ZL Company', zatca_cli_path='cli', java_home=None)),
+            mock.patch.object(siaf_module.frappe, 'get_print') as get_print,
+            mock.patch.object(siaf_module, 'get_file_data_from_writer', return_value=b'%PDF'),
+            mock.patch.object(siaf_module, 'convert_to_pdf_a3_b', return_value=__file__) as convert,
+        ):
+            siaf_module.download_zatca_pdf(record)
+        return get_print, convert
+
+    def test_an_invoice_the_user_may_print_is_printed(self):
+        _siaf_for('_ZL-A-SIAF', '_ZL-A-INV')
+        frappe.set_user(self.USER)
+        get_print, convert = self._pdf('_ZL-A-SIAF')
+        self.assertEqual(get_print.call_args.args[:2], ('Sales Invoice', '_ZL-A-INV'))
+        convert.assert_called_once()
+
+    def test_an_invoice_the_user_may_not_print_is_refused_before_printing(self):
+        _siaf_for('_ZL-B-SIAF', '_ZL-B-INV')  # the record itself is readable: its invoice is a dynamic link
+        frappe.set_user(self.USER)
+        with self.assertRaises(frappe.PermissionError):
+            self._pdf('_ZL-B-SIAF')
+
+    def test_a_pos_invoice_is_printed_as_a_pos_invoice(self):
+        _sales_invoice('_ZL-POS-INV', doctype='POS Invoice')
+        _siaf_for('_ZL-POS-SIAF', '_ZL-POS-INV', doctype='POS Invoice')
+        get_print, convert = self._pdf('_ZL-POS-SIAF')  # as Administrator
+        self.assertEqual(get_print.call_args.args[:2], ('POS Invoice', '_ZL-POS-INV'))
+        self.assertEqual(get_print.call_args.kwargs['doc'].doctype, 'POS Invoice')
+        convert.assert_called_once()
+
+
+class TestFixRejectionChecksTheInvoice(_OneInvoiceUser):
+    """ZR-2712: fixing a rejection needs the submit right on the invoice itself, before anything is made or sent."""
+
+    def test_another_invoice_is_refused_and_nothing_is_made(self):
+        _siaf_for('_ZL-B-SIAF', '_ZL-B-INV', status='Rejected')
+        frappe.set_user(self.USER)
+        with (
+            self.assertRaises(frappe.PermissionError),
+            mock.patch.object(siaf_module.SalesInvoiceAdditionalFields, 'create_for_invoice') as create,
+            mock.patch.object(siaf_module.frappe.utils.background_jobs, 'enqueue') as enqueue,
+        ):
+            siaf_module.fix_rejection('_ZL-B-SIAF')
+        create.assert_not_called()
+        enqueue.assert_not_called()
+
+
+class TestNoBodyInTheOtherLogs(ZeroneSiteTestCase):
+    """ZR-2713 (the compliance check's Error Log) and ZR-2714 (the feedback mail's answer in the ksa log)."""
+
+    def test_the_compliance_log_keeps_the_answers_codes_not_the_answer(self):
+        from ksa_compliance import compliance_checks
+
+        answer = json.dumps(
+            {'clearanceStatus': 'CLEARED', 'clearedInvoice': CLEARED, 'validationResults': {'warningMessages': [
+                {'code': 'BR-KSA-F-06', 'message': 'Rounding'}]}}
+        )
+        logged = compliance_checks._answer_for_log(answer)
+        self.assertNotIn(CLEARED, logged)
+        self.assertIn('BR-KSA-F-06', logged)
+        self.assertEqual(compliance_checks._answer_for_log(None), 'ZATCA answer: none')
+
+    def test_the_feedback_services_answer_is_not_logged(self):
+        from ksa_compliance import customer_feedback
+
+        company = frappe.new_doc('Company')
+        company.name = company.company_name = '_ZL Feedback Company'
+        company.abbr, company.default_currency, company.country = '_ZLF', 'SAR', 'Saudi Arabia'
+        company.db_insert()
+        with (
+            mock.patch.object(customer_feedback.requests, 'post', return_value=_response(500, f'<p>{BUYER}</p>')),
+            mock.patch.object(customer_feedback, 'logger') as logger,
+            mock.patch.object(customer_feedback.frappe, 'log_error'),
+        ):
+            customer_feedback.send_feedback_email('_ZL Feedback Company', 'subject', 'description')
+        self.assertNotIn(BUYER, '\n'.join(str(call) for call in logger.mock_calls))

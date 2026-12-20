@@ -11,7 +11,7 @@ from frappe.core.doctype.file.file import File
 from frappe.utils import get_url
 from requests import HTTPError
 
-from ksa_compliance import logger
+from ksa_compliance import log_safety, logger
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
 
@@ -114,8 +114,8 @@ def send_feedback_email(company: str, subject: str, description: str, attachment
             frappe.log_error(frappe.get_traceback(), 'Feedback Email Error')
             error = e.response
             logger.error(f'An HTTP error occurred: {error}')
-            if e.response.text:
-                logger.info(f'Response: {e.response.text}')
+            # ZR-2714: the mail service's answer may echo the mail; its size and hash only
+            logger.info(f'Response: {log_safety.text_summary(e.response.text)}')
 
     except Exception as e:  # noqa: BLE001
         logger.error(f'An error occurred while sending feedback email: {e}')

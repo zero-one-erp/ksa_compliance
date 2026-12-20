@@ -7,7 +7,7 @@ from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice, m
 from frappe.model.document import Document
 from result import is_ok
 
-from ksa_compliance import logger
+from ksa_compliance import log_safety, logger
 from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields.sales_invoice_additional_fields import (
     SalesInvoiceAdditionalFields,
     ZatcaSendMode,
@@ -236,14 +236,16 @@ def _perform_compliance_for_invoice_type(
     debit_note_result, debit_note_details = _check_invoice_compliance(debit_invoice, settings)
     progress += progress_per_step
 
+    # ZR-2713: of each ZATCA answer, its size, hash, status and ZATCA's codes and messages; never the answer itself
+    # (its clearedInvoice is the whole invoice), which the integration log keeps
     error_log = frappe.log_error(
         title=ft('$type Compliance Check Result', type=invoice_type),
         message=f'Invoice Result: {result}\n'
-        f'{details}\n'
+        f'{_answer_for_log(details)}\n'
         f'Credit Note Result: {credit_note_result}\n'
-        f'{credit_note_details}\n'
+        f'{_answer_for_log(credit_note_details)}\n'
         f'Debit Note Result: {debit_note_result}\n'
-        f'{debit_note_details}\n',
+        f'{_answer_for_log(debit_note_details)}\n',
     )
 
     return _ComplianceResult(
@@ -266,6 +268,10 @@ def _make_invoice(company: str, customer: str, item: str, tax_category_id: str) 
     invoice.set_missing_values()
     invoice.save()
     return invoice
+
+
+def _answer_for_log(answer: Optional[str]) -> str:
+    return 'ZATCA answer: ' + log_safety.answer_summary(answer) if answer else 'ZATCA answer: none'
 
 
 def _check_invoice_compliance(invoice: SalesInvoice, settings: ZATCABusinessSettings) -> Tuple[str, Optional[str]]:
