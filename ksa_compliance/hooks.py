@@ -170,6 +170,13 @@ doc_events = {
     'Branch': {
         'validate': 'ksa_compliance.standard_doctypes.branch.validate_branch',
     },
+    # New credentials (onboarding, a production CSID, a renewal, a corrected secret) end a refused sender's back-off
+    'ZATCA Business Settings': {
+        'on_update': 'ksa_compliance.zatca_sending.clear_backoff_on_new_credentials',
+    },
+    'ZATCA EGS': {
+        'on_update': 'ksa_compliance.zatca_sending.clear_backoff_on_new_credentials',
+    },
 }
 
 # Scheduled Tasks

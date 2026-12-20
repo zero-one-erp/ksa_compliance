@@ -510,3 +510,4 @@ ZATCA already had this invoice from an earlier send,لدى زاتكا هذه ا�
 ZATCA rejected the invoice; correct it and send it again,رفضت زاتكا الفاتورة؛ صحّحها وأرسلها مرة أخرى
 ZATCA had switched clearance off; the invoice was not cleared,كانت زاتكا قد أوقفت الاعتماد؛ لم تُعتمد الفاتورة
 ZATCA did not take the invoice,لم تقبل زاتكا الفاتورة
+"Not sent: a problem on this side stopped it before ZATCA was asked (the ZATCA settings, the certificate or the invoice data); see the Error Log",لم تُرسل: أوقفتها مشكلة من جهتنا قبل سؤال زاتكا (إعدادات زاتكا أو الشهادة أو بيانات الفاتورة)؛ راجع سجل الأخطاء

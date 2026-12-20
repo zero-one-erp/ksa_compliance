@@ -315,12 +315,22 @@ class TestRefusedCredentialsBackOff(unittest.TestCase):
         hours = [rules.auth_backoff(n).total_seconds() / 3600 for n in range(0, 9)]
         self.assertEqual(hours, [0, 1, 2, 4, 8, 16, 24, 24, 24])
 
-    def test_each_refusal_in_a_row_adds_one(self):
-        state = None
+    def test_each_refusal_in_a_row_adds_one_once_the_wait_has_ended(self):
+        state, at = None, self.NOW
         for refusals, code in enumerate((401, 403, 401), start=1):
-            state = rules.next_backoff(state, code, self.NOW)
+            state = rules.next_backoff(state, code, at)
             self.assertEqual(state['refusals'], refusals)
-            self.assertEqual(state['until'], (self.NOW + rules.auth_backoff(refusals)).isoformat())
+            self.assertEqual(state['until'], (at + rules.auth_backoff(refusals)).isoformat())
+            at = datetime.datetime.fromisoformat(state['until'])  # the try of the next run
+
+    def test_refusals_during_the_wait_do_not_add(self):
+        # review N1: six sales in a minute (each sent at submission) must not make it a day's wait
+        state = rules.next_backoff(None, 401, self.NOW)
+        for minutes in range(1, 7):
+            later = rules.next_backoff(state, 401, self.NOW + datetime.timedelta(minutes=minutes))
+            self.assertEqual(later, state, minutes)
+        # the next hourly run, up to BACKOFF_SLACK early, is the try that counts
+        self.assertEqual(rules.next_backoff(state, 403, D(2026, 12, 20, 10, 58))['refusals'], 2)
 
     def test_any_other_answer_ends_it_and_no_answer_changes_nothing(self):
         refused = rules.next_backoff(None, 401, self.NOW)
@@ -418,6 +428,35 @@ class TestWhatCameOfIt(unittest.TestCase):
         self.assertEqual(rules.rule_codes(text), ['XSD_ZATCA_INVALID'])
         for answer in (None, '', '{}', '[]', 'gateway timeout', '{"errors": "nope"}'):
             self.assertEqual(rules.rule_codes(answer), [], answer)
+
+    def test_an_answer_of_another_shape_names_no_code_and_never_raises(self):
+        # review N3: a non-list value must not break the whole sending list
+        for answer in (
+            '{"errors": 5}',
+            '{"errors": {"code": "BR-1"}}',
+            '{"validationResults": {"errorMessages": 3}}',
+            '{"validationResults": {"warningMessages": null}, "warnings": true}',
+            '{"validationResults": [1, 2]}',
+        ):
+            self.assertEqual(rules.rule_codes(answer), [], answer)
+            self.assertEqual(rules.rule_codes(answer, warnings=True), [], answer)
+
+    def test_a_send_that_never_asked_zatca_is_our_side(self):
+        # review N5: missing settings, token, secret or XML, or an exception: no HTTP code at all
+        cases = (
+            ('Ready For Batch', None, 'local_error'),
+            ('Resend', None, 'local_error'),
+            (None, None, 'local_error'),
+            ('Resend', 0, 'no_answer'),
+            ('Resend', 401, 'credentials_refused'),
+            ('Accepted', 200, ''),
+            ('Rejected', 400, 'rejected'),
+            ('Accepted', None, ''),  # ZATCA answered and only the save failed: the stored status says it
+        )
+        for status, code, expected in cases:
+            reason = rules.send_now_reason(status, code)
+            self.assertEqual(reason, expected, (status, code))
+            self.assertIn(reason, rules.REASON_CODES)
 
     def test_odd_codes_are_dropped_and_the_list_is_capped(self):
         many = [{'code': f'BR-{n:02d}'} for n in range(20)] + [{'code': 'a b<script>'}, {'code': ''}, {'nocode': 1}]

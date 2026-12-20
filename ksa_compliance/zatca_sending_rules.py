@@ -280,9 +280,13 @@ def auth_backoff(refusals: int) -> datetime.timedelta:
 def next_backoff(state: Optional[dict], http_code: Optional[int], now: datetime.datetime) -> Optional[dict]:
     """A sender's back-off after a send that got `http_code`: {'refusals', 'until' (ISO time)}, or None for none.
 
-    A refused certificate or secret adds a refusal; any other answer from ZATCA (2xx, 3xx, 400, 409, 429, 5xx) ends the
-    back-off; no answer at all (code 0 or None: a timeout, an unreadable answer) changes nothing."""
+    A refused certificate or secret adds a refusal, but only once the current wait has ended: refusals during a wait
+    (sends at submission, «send now») leave it as it is, so the steps follow time, not how many invoices were made.
+    Any other answer from ZATCA (2xx, 3xx, 400, 409, 429, 5xx) ends the back-off; no answer at all (code 0 or None: a
+    timeout, an unreadable answer) changes nothing."""
     if is_auth_failure(http_code):
+        if backoff_holds(state, now):
+            return state
         refusals = int((state or {}).get('refusals') or 0) + 1
         return {'refusals': refusals, 'until': (now + auth_backoff(refusals)).isoformat()}
     if http_code:
@@ -291,7 +295,8 @@ def next_backoff(state: Optional[dict], http_code: Optional[int], now: datetime.
 
 
 def backoff_holds(state: Optional[dict], now: datetime.datetime) -> bool:
-    """Whether the automatic runs still leave the sender alone at `now`."""
+    """Whether the automatic runs still leave the sender alone at `now` (a run starting up to BACKOFF_SLACK early is
+    the try)."""
     if not isinstance(state, dict) or not state.get('until'):
         return False
     try:
@@ -322,6 +327,7 @@ REASON_CODES = (
     'clearance_switched_off',  # 303: ZATCA had switched clearance off
     'failed',  # any other final status
     'held',  # never sent: an opening balance, or a note on one (openings.py); the list sets it, not send_reason
+    'local_error',  # a send stopped on this side before ZATCA was asked (settings, credentials, XML, an exception)
 )
 MAX_RULE_CODES = 10
 _RULE_CODE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}')
@@ -364,6 +370,15 @@ def send_reason(integration_status: Optional[str], http_code: Optional[int], att
     return 'authority_error'
 
 
+def send_now_reason(integration_status: Optional[str], http_code: Optional[int]) -> str:
+    """The reason code of a send just made: as send_reason, except that a send which left the invoice pending without
+    asking ZATCA (`http_code` None: missing settings, token or secret, no signed XML, an exception) is our side's
+    failure, 'local_error', not ZATCA's silence."""
+    if http_code is None and (not integration_status or integration_status in PENDING_STATUSES):
+        return 'local_error'
+    return send_reason(integration_status, http_code, attempted=True)
+
+
 def rule_codes(zatca_message: Optional[str], warnings: bool = False) -> list[str]:
     """ZATCA's rule codes (BR-KSA-17, BR-CO-13, ...) in its stored answer: its errors, or with `warnings` its
     warnings. Only the codes, never the answer's text (it can carry the invoice). At most MAX_RULE_CODES, in order,
@@ -377,8 +392,11 @@ def rule_codes(zatca_message: Optional[str], warnings: bool = False) -> list[str
     if isinstance(data, dict):
         results = data.get('validationResults')
         results = results if isinstance(results, dict) else {}
-        items = list(results.get('warningMessages' if warnings else 'errorMessages') or [])
-        items += list(data.get('warnings' if warnings else 'errors') or [])
+        items = []
+        nested = results.get('warningMessages' if warnings else 'errorMessages')
+        for value in (nested, data.get('warnings' if warnings else 'errors')):
+            if isinstance(value, list):  # any other shape names no code, and never breaks the list
+                items += value
         found = [str(item.get('code')) for item in items if isinstance(item, dict) and item.get('code')]
     elif not warnings:
         # Not JSON (an HTTP error's answer is stored as it came): the codes it names, if any

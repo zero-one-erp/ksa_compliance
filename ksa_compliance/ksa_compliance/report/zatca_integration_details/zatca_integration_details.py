@@ -20,6 +20,14 @@ def execute(filters=None):
                         code=400
                         """
         )
+    # ZerOne: the query below is raw SQL, so Frappe applies no user permission to it, and the report has no Company
+    # column for its filter to work on: the chosen company is checked here, as the sending list does
+    from ksa_compliance.zatca_sending import _user_may_read_company
+
+    frappe.has_permission('Sales Invoice', 'read', throw=True)
+    company = filters.get('company_filter')
+    if not company or not _user_may_read_company(company, 'Sales Invoice'):
+        raise frappe.PermissionError(_('Not permitted for company {0}').format(company))
     try:
         data = get_zatca_integration_details_data(filters=filters)
         columns = get_columns()

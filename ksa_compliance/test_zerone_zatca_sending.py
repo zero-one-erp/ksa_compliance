@@ -1605,7 +1605,8 @@ class TestRefusedCertificateBackOff(_RealSubmitTestCase):
         result, _log_error = self._send(401, '_ZS-INV-2')  # the admin tries: ZATCA is asked
         self.assertEqual(self._tries(), 2)
         self.assertEqual((result['reason_code'], result['http_code']), ('credentials_refused', 401))
-        self.assertEqual(zatca_sending.sender_backoff(self.SENDER)['refusals'], 2)
+        # a refusal during the wait does not add one (the steps follow time, not how many sends were made)
+        self.assertEqual(zatca_sending.sender_backoff(self.SENDER)['refusals'], 1)
 
         result, _log_error = self._send(200, '_ZS-INV-2')  # the certificate is fixed
         self.assertTrue(result['sent'])
@@ -1618,6 +1619,74 @@ class TestRefusedCertificateBackOff(_RealSubmitTestCase):
         self._run(503, now_datetime())
         self.assertEqual(self._tries(), 2)  # both tried, as before: ZATCA's own trouble is not the sender's
         self.assertIsNone(zatca_sending.sender_backoff(self.SENDER))
+
+    def test_a_standard_invoice_is_never_held(self):
+        # review B1: the buyer needs a B2B invoice cleared; there are few, so each is tried in every run
+        _invoice('_ZS-INV-B2B', now_datetime())
+        _siaf('_ZS-SIAF-B2B', '_ZS-INV-B2B', 'Resend', transaction='0100000')
+        now = now_datetime()
+        self._run(401, now)
+        self._run(401, now + datetime.timedelta(minutes=10))  # inside the wait
+        b2b = frappe.db.count('ZATCA Integration Log', {'invoice_additional_fields_reference': '_ZS-SIAF-B2B'})
+        self.assertEqual(b2b, 2)  # tried in both runs
+        self.assertEqual(self._tries(), 1)  # the simplified ones: one try, then the wait
+
+    def test_new_credentials_end_the_wait_and_the_next_run_sends_at_once(self):
+        # review B1: a renewed certificate or a corrected secret (ZATCA Business Settings saved) ends the wait
+        _business_settings('_ZS-UNIT', COMPANY)
+        sender = 'unit:_ZS-UNIT'
+        # a record with no stored unit is its company's default unit's, as for_invoice chooses (review N4)
+        legacy = frappe._dict(invoice_doctype='Sales Invoice', sales_invoice='_ZS-INV-1')
+        self.assertEqual(zatca_sending.sender_of(legacy), sender)
+        now = now_datetime()
+        self._run(401, now)
+        self.assertEqual(zatca_sending.sender_backoff(sender)['refusals'], 1)
+
+        settings = frappe.get_doc('ZATCA Business Settings', '_ZS-UNIT')
+        settings._doc_before_save = frappe.get_doc('ZATCA Business Settings', '_ZS-UNIT')
+        zatca_sending.clear_backoff_on_new_credentials(settings)  # a save that changed no credential
+        self.assertEqual(zatca_sending.sender_backoff(sender)['refusals'], 1)
+
+        settings.production_security_token = 'renewed-token'
+        hooked = frappe.get_hooks('doc_events')['ZATCA Business Settings']['on_update']
+        self.assertIn('ksa_compliance.zatca_sending.clear_backoff_on_new_credentials', hooked)
+        zatca_sending.clear_backoff_on_new_credentials(settings)  # the hook, as on_update runs it
+        self.assertIsNone(zatca_sending.sender_backoff(sender))
+
+        self._run(200, now + datetime.timedelta(minutes=5))  # still inside the old wait: sent at once
+        self.assertEqual(self._statuses(), ['Accepted', 'Accepted'])
+
+    def test_a_device_gets_its_own_key_and_its_renewal_ends_its_wait(self):
+        egs = frappe._dict(doctype='ZATCA EGS', name='_ZS-EGS', unit_common_name='_ZS-DEVICE')
+        egs.meta = frappe.get_meta('ZATCA EGS')
+        egs.is_new = lambda: True  # a new device's credentials
+        frappe.cache.set_value(zatca_sending._backoff_key('egs:_ZS-DEVICE'), {'refusals': 3, 'until': '2999-01-01'})
+        zatca_sending.clear_backoff_on_new_credentials(egs)
+        self.assertIsNone(zatca_sending.sender_backoff('egs:_ZS-DEVICE'))
+        hooked = frappe.get_hooks('doc_events')['ZATCA EGS']['on_update']
+        self.assertIn('ksa_compliance.zatca_sending.clear_backoff_on_new_credentials', hooked)
+
+    def test_the_e_invoicing_sync_button_is_never_held(self):
+        # review B2: the manual run a person starts sends like «send now»
+        from ksa_compliance import background_jobs
+
+        now = now_datetime()
+        self._run(401, now)
+        self.assertEqual(self._tries(), 1)
+        with (
+            self._zatca_answers(200),
+            mock.patch.object(siaf_module.frappe, 'log_error'),
+            mock.patch.object(zatca_sending, 'now_datetime', return_value=now + datetime.timedelta(minutes=5)),
+        ):
+            background_jobs.sync_e_invoices(ignore_backoff=True)
+        self.assertEqual(self._statuses(), ['Accepted', 'Accepted'])
+
+    def test_a_failing_sender_lookup_never_fails_a_send_that_happened(self):
+        # review N2: ZATCA's answer is committed before the back-off is written; a lookup error must not hide it
+        with mock.patch.object(zatca_sending, 'sender_of', side_effect=RuntimeError('lookup')):
+            result, _log_error = self._send(200)
+        self.assertTrue(result['sent'])
+        self.assertEqual(frappe.db.get_value(SIAF, '_ZS-SIAF-1', 'integration_status'), 'Accepted')
 
 
 class TestIntegrationDetailsReport(_SendingTestCase):
@@ -1638,17 +1707,7 @@ class TestIntegrationDetailsReport(_SendingTestCase):
         _siaf('_ZS-SIAF-RPT-NEW-GEN', '_ZS-RPT-OLD-GEN', 'Accepted', docstatus=1)
 
     def _listed(self, status):
-        from ksa_compliance.ksa_compliance.report.zatca_integration_details import zatca_integration_details as report
-
-        day = str(self.day.date())
-        filters = {
-            'from_date_filter': day,
-            'to_date_filter': day,
-            'company_filter': COMPANY,
-            'integration_status_filter': status,
-        }
-        _columns, data, *_rest = report.execute(filters)
-        return sorted(row['invoice_id'] for row in data if row['invoice_id'].startswith('_ZS-RPT-'))
+        return self._listed_for(COMPANY, status)
 
     def test_a_chosen_status_stays_in_the_company_the_dates_and_the_latest_record(self):
         self.assertEqual(self._listed('Rejected'), ['_ZS-RPT-IN'])
@@ -1656,3 +1715,27 @@ class TestIntegrationDetailsReport(_SendingTestCase):
 
     def test_all_lists_the_company_and_dates_only(self):
         self.assertEqual(self._listed('All'), ['_ZS-RPT-IN', '_ZS-RPT-OLD-GEN'])
+
+    def _listed_for(self, company, status='Rejected'):
+        from ksa_compliance.ksa_compliance.report.zatca_integration_details import zatca_integration_details as report
+
+        day = str(self.day.date())
+        filters = {
+            'from_date_filter': day,
+            'to_date_filter': day,
+            'company_filter': company,
+            'integration_status_filter': status,
+        }
+        _columns, data, *_rest = report.execute(filters)
+        return sorted(row['invoice_id'] for row in data if row['invoice_id'].startswith('_ZS-RPT-'))
+
+    def test_a_company_the_user_may_not_read_is_refused(self):
+        # review B3: the query is raw SQL, so the chosen company is checked against the user's Company permissions
+        user = '_zs-report@example.com'
+        _user(user, ('Accounts Manager',))
+        _company_permission(user, '_ZS Company B', 'Sales Invoice')
+        frappe.set_user(user)
+        self.addCleanup(frappe.set_user, 'Administrator')
+        with self.assertRaises(frappe.PermissionError):
+            self._listed_for(COMPANY)
+        self.assertEqual(self._listed_for('_ZS Company B'), ['_ZS-RPT-OTHER'])

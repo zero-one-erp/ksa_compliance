@@ -160,8 +160,9 @@ def send_pending(siaf_name: str) -> dict:
         status = frappe.db.get_value(SIAF, siaf_name, 'integration_status')
         http_code = doc.flags.get('zatca_http_status_code')
         # The automatic runs back off a sender whose certificate or secret ZATCA refused (ZR-963); every sender's
-        # answer counts, «send now» included, so a fixed certificate ends the wait at its first accepted send
-        note_answer(sender_of(row), http_code)
+        # answer counts, «send now» included, so a fixed certificate ends the wait at its first accepted send. Never
+        # raises: ZATCA's answer is committed, so this send's result must still be returned.
+        note_answer(row, http_code)
         if status == 'Resend' and rules.is_auth_failure(http_code):
             # ZATCA refused the certificate or secret, not the invoice (ZR-468): say what to fix
             message = _(
@@ -181,8 +182,9 @@ def send_pending(siaf_name: str) -> dict:
 
 
 def _send_result(siaf_name, status, message, skipped, http_code: Optional[int] = None) -> dict:
-    """`http_code`: ZATCA's HTTP answer to this send (0: none; None: not known). `reason_code`: why the invoice now
-    stands where it does (rules.REASON_CODES), '' when no send was made; the screens read it, not the message."""
+    """`http_code`: ZATCA's HTTP answer to this send (0: none; None: ZATCA was not asked). `reason_code`: why the
+    invoice now stands where it does (rules.REASON_CODES), '' when no send was made; the screens read it, not the
+    message."""
     outcome = rules.send_outcome(status)
     return {
         'siaf': siaf_name,
@@ -192,26 +194,59 @@ def _send_result(siaf_name, status, message, skipped, http_code: Optional[int] =
         'message': message,
         'skipped': skipped,
         'http_code': http_code,
-        'reason_code': '' if skipped else rules.send_reason(status, http_code, attempted=True),
+        'reason_code': '' if skipped else rules.send_now_reason(status, http_code),
     }
 
 
 # --------------------------------------------------------------------------------------------------------------------
 # Backing off a refused certificate or secret (ZR-963; the rule: rules.next_backoff)
+#
+# Only the automatic runs' simplified invoices wait: a standard (B2B) invoice is never held (the buyer needs it
+# cleared, and there are few), «send now», bulk sends and the «E-Invoicing Sync» button are never held, and new
+# credentials (a renewed certificate, a corrected secret) end the sender's wait at once
+# (clear_backoff_on_new_credentials, on ZATCA Business Settings and ZATCA EGS).
 
 BACKOFF_CACHE_SECONDS = 48 * 3600  # well above the longest wait (24 hours); a refusal in a row writes it again
+# The fields whose change means new credentials, on ZATCA Business Settings and ZATCA EGS (where they exist)
+CREDENTIAL_FIELDS = ('security_token', 'secret', 'production_security_token', 'production_secret')
 
 
 def sender_of(row) -> str:
-    """Whose certificate and secret send this record: a device's (an invoice it computed), else its signing unit
-    (stored on it), else its company's default unit. The key of the back-off."""
+    """Whose certificate and secret send this record, the key of the back-off: a device's (an invoice it computed),
+    else the unit that signs it, as ZATCABusinessSettings.for_invoice chooses: the unit stored on it while that unit
+    is Active, else its company's default unit. 'company:<company>' only when the company has no unit to name (the
+    send then fails before ZATCA is asked, so that key never holds anything)."""
+    from ksa_compliance.zatca_unit import default_unit, is_active_unit
+
     if row.get('precomputed_invoice'):
         device = frappe.db.get_value('ZATCA Precomputed Invoice', row.get('precomputed_invoice'), 'device_id')
         return f'egs:{device}'
-    if row.get('business_settings'):
-        return f'unit:{row.get("business_settings")}'
     company = frappe.db.get_value(row.get('invoice_doctype'), row.get('sales_invoice'), 'company')
-    return f'company:{company}'
+    stored = row.get('business_settings')
+    if stored and is_active_unit(stored, company):
+        return f'unit:{stored}'
+    unit = default_unit(company, strict=False) if company else None
+    return f'unit:{unit}' if unit else f'company:{company}'
+
+
+def clear_backoff_on_new_credentials(doc, method=None) -> None:
+    """doc_events on_update of ZATCA Business Settings and ZATCA EGS: when its certificate or secret changed (an
+    onboarding, a production CSID, a renewal, a corrected secret), the sender's wait ends, so the next run sends its
+    pending invoices at once instead of after up to 24 hours. Never raises: the save is not the back-off's business."""
+    try:
+        fields = [f for f in CREDENTIAL_FIELDS if doc.meta.has_field(f)]
+        if not doc.is_new() and not any(doc.has_value_changed(f) for f in fields):
+            return
+        if doc.doctype == 'ZATCA EGS':
+            senders = [f'egs:{doc.get("unit_common_name")}']
+        else:
+            senders = [f'unit:{doc.name}', f'company:{doc.get("company")}']
+        for sender in senders:
+            if sender_backoff(sender) is not None:
+                frappe.cache.delete_value(_backoff_key(sender))
+                logger.info(f'New ZATCA credentials for {sender}; its back-off ends')
+    except Exception:
+        logger.error(f'Could not end the ZATCA back-off of {doc.doctype} {doc.name}', exc_info=True)
 
 
 def _backoff_key(sender: str) -> str:
@@ -225,10 +260,14 @@ def sender_backoff(sender: str) -> Optional[dict]:
     return state if isinstance(state, dict) else None
 
 
-def note_answer(sender: str, http_code: Optional[int]) -> None:
-    """Records ZATCA's answer to one of the sender's sends in its back-off. Never raises: a cache that cannot be
-    written only means the next run tries again, as before."""
+def note_answer(row, http_code: Optional[int]) -> None:
+    """Records ZATCA's answer to a send of this record in its sender's back-off. Never raises: a lookup or a cache
+    that fails only means the next run tries again, as before."""
+    if http_code is None:
+        return  # ZATCA was not asked: nothing to record
+    sender = None
     try:
+        sender = sender_of(row)
         state = sender_backoff(sender)
         new = rules.next_backoff(state, http_code, now_datetime())
         if new == state:
@@ -910,6 +949,10 @@ def reason_words(reason_code: str) -> str:
         'rejected': _('ZATCA rejected the invoice; correct it and send it again'),
         'clearance_switched_off': _('ZATCA had switched clearance off; the invoice was not cleared'),
         'failed': _('ZATCA did not take the invoice'),
+        'local_error': _(
+            'Not sent: a problem on this side stopped it before ZATCA was asked (the ZATCA settings, the certificate '
+            'or the invoice data); see the Error Log'
+        ),
     }
     return words.get(reason_code, '')
 
