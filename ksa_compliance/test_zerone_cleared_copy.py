@@ -350,6 +350,76 @@ class TestTheCopyNeverChanges(_ClearedCopyTestCase):
         self.assertEqual(log_error.call_args.kwargs['title'], 'ZATCA Cleared Copy Changed')
         self.assertNotIn('<Invoice', log_error.call_args.kwargs['message'])
 
+    def _drop_queued(self, queue, start):
+        key = frappe.cache.make_key(queue)
+        for raw in frappe.cache.lrange(queue, start, -1):
+            if INVOICE in raw.decode('utf-8', 'replace'):
+                frappe.cache.lrem(key, 1, raw)
+
+    def test_the_report_outlives_the_requests_rollback(self):
+        # Review r2 B1: the print and the downloads are GET requests, which Frappe rolls back. The report is queued for
+        # the scheduler (a deferred insert, outside the transaction), and the mute is set only once it is queued.
+        queue, mute = 'insert_queue_for_Error Log', f'ksa_compliance:cleared_copy:changed:{RECORD}'
+        frappe.db.set_value(SIAF, RECORD, 'cleared_xml', _xml(qr='Rk9SR0VE'), update_modified=False)
+        start = frappe.cache.llen(queue)
+        self.addCleanup(self._drop_queued, queue, start)
+        frappe.db.savepoint('zc_get_request')
+        self.assertIsNone(frappe.get_doc(SIAF, RECORD).legal_qr_code)
+        frappe.db.rollback(save_point='zc_get_request')  # what the end of a GET request does
+
+        queued = [json.loads(raw) for raw in frappe.cache.lrange(queue, start, -1)]
+        ours = [row for row in queued if row.get('reference_name') == INVOICE]
+        self.assertEqual([row['method'] for row in ours], ['ZATCA Cleared Copy Changed'])
+        self.assertNotIn('<Invoice', ours[0]['error'])
+        self.assertFalse(frappe.db.exists('Error Log', {'reference_name': INVOICE}))  # nothing left to roll back
+        self.assertTrue(frappe.cache.get_value(mute))
+
+    def test_a_report_that_fails_does_not_mute_the_next(self):
+        # Review r2 N-b: the mute is set only after the report is queued
+        mute = f'ksa_compliance:cleared_copy:changed:{RECORD}'
+        frappe.db.set_value(SIAF, RECORD, 'cleared_xml', _xml(qr='Rk9SR0VE'), update_modified=False)
+        with (
+            mock.patch.object(siaf_module.frappe, 'log_error', side_effect=RuntimeError('queue down')),
+            self.assertRaises(RuntimeError),
+        ):
+            frappe.get_doc(SIAF, RECORD).get_cleared_xml()
+        self.assertFalse(frappe.cache.get_value(mute))
+        with mock.patch.object(siaf_module.frappe, 'log_error') as log_error:
+            self.assertIsNone(frappe.get_doc(SIAF, RECORD).get_cleared_xml())
+        self.assertTrue(log_error.call_args.kwargs['defer_insert'])
+
+
+class TestOnlyAFinalCopyIsUsed(_ClearedCopyTestCase):
+    """Review r2 N-a: a held copy is used for the print and the downloads only on a submitted record marked «Cleared
+    copy kept»; otherwise nothing is printed or served from it (no QR, downloads refused), and never the signed QR."""
+
+    def _held(self, **values):
+        _siaf(
+            status='Accepted',
+            cleared_xml=_xml(),
+            cleared_xml_sha256=cleared_copy.fingerprint(_xml()),
+            **values,
+        )
+        return frappe.get_doc(SIAF, RECORD)
+
+    def _assert_not_used(self, doc):
+        self.assertIsNone(doc.get_cleared_xml())
+        self.assertIsNone(doc.get_legal_xml())
+        self.assertIsNone(doc.legal_qr_code)
+        with self.assertRaises(frappe.ValidationError) as refused:
+            siaf_module.download_xml(RECORD)
+        self.assertIn('not final yet', str(refused.exception))
+
+    def test_a_drafts_copy_is_not_used(self):
+        self._assert_not_used(self._held(docstatus=0, cleared_copy=cleared_copy.KEPT))
+
+    def test_a_copy_on_a_record_not_marked_kept_is_not_used(self):
+        self._assert_not_used(self._held(docstatus=1, cleared_copy=cleared_copy.MISSING))
+
+    def test_a_submitted_kept_copy_is_used(self):
+        doc = self._held(docstatus=1, cleared_copy=cleared_copy.KEPT)
+        self.assertEqual((doc.get_legal_xml(), doc.legal_qr_code), (_xml(), ZATCA_QR))
+
     def test_a_real_save_of_the_submitted_record_cannot_change_it(self):
         # Review N9: Frappe's own update-after-submit check, through save()
         doc = frappe.get_doc(SIAF, RECORD)

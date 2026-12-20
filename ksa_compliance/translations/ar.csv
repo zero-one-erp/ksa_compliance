@@ -313,6 +313,7 @@ The cleared copy is not an invoice XML,النسخة المعتمدة ليست م
 The cleared copy is of another invoice (its UUID differs),النسخة المعتمدة لفاتورة أخرى (معرّف UUID مختلف)
 ZATCA's cleared copy of $invoice is kept as received and cannot be changed,نسخة $invoice المعتمدة من زاتكا محفوظة كما وردت ولا يمكن تغييرها
 "ZATCA's cleared copy of $invoice no longer matches its fingerprint, so it is not used",نسخة $invoice المعتمدة من زاتكا لم تعد تطابق بصمتها، لذا لا تُستخدم
+"ZATCA's cleared copy of $invoice is not final yet (its record is not submitted, or not marked as kept), so it is not used",نسخة $invoice المعتمدة من زاتكا ليست نهائية بعد (سجلها لم يُعتمد، أو لم يُعلَّم أنها محفوظة)، لذا لا تُستخدم
 The cleared copy is of another invoice (its invoice number differs),النسخة المعتمدة لفاتورة أخرى (رقم الفاتورة مختلف)
 ZATCA Cleared Copy Changed,النسخة المعتمدة من زاتكا تغيّرت
 "ZATCA's cleared copy of $invoice ($record) no longer matches its fingerprint, so it is not used: the print shows no QR and its downloads are refused.",نسخة $invoice ($record) المعتمدة من زاتكا لم تعد تطابق بصمتها، لذا لا تُستخدم: لا تُظهر الطباعة رمز QR ويُرفض تنزيلها.

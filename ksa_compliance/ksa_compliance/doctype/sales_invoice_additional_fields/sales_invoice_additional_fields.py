@@ -663,20 +663,31 @@ class SalesInvoiceAdditionalFields(Document):
         )
 
     def _report_once(self, kind: str, title: str, message: str) -> None:
-        """One Error Log per record and kind of trouble, not one per print or download."""
+        """One Error Log per record and kind of trouble, not one per print or download. These run in GET requests (the
+        print, the downloads), which Frappe rolls back: the Error Log is a deferred insert (through redis, saved by the
+        scheduler whatever the request does), and the mute is set only once it is queued."""
         key = f'ksa_compliance:cleared_copy:{kind}:{self.name}'
         if frappe.cache.get_value(key):
             return
         logger.error(f'Cleared copy of {self.name}: {kind}')
         frappe.log_error(
-            title=title, message=message, reference_doctype=self.invoice_doctype, reference_name=self.sales_invoice
+            title=title,
+            message=message,
+            reference_doctype=self.invoice_doctype,
+            reference_name=self.sales_invoice,
+            defer_insert=True,
         )
         frappe.cache.set_value(key, 1, expires_in_sec=7 * 24 * 3600)
+
+    def _holds_a_final_copy(self) -> bool:
+        """A held copy is used only on a submitted record marked «Cleared copy kept»: not on a draft (still being
+        sent), nor on a record whose state says otherwise."""
+        return bool(self.cleared_xml) and self.cleared_copy == cleared_copy.KEPT and self.docstatus == 1
 
     def get_cleared_xml(self) -> str | None:
         """ZATCA's cleared copy, or None when none is kept. A kept copy that no longer matches its fingerprint is
         never used: it was changed after it was received."""
-        if not self.cleared_xml:
+        if not self._holds_a_final_copy():
             return None
         if not cleared_copy.matches(self.cleared_xml, self.cleared_xml_sha256):
             self._report_once(
@@ -695,7 +706,7 @@ class SalesInvoiceAdditionalFields(Document):
     def get_legal_xml(self) -> str | None:
         """The XML that is the invoice in law: ZATCA's cleared copy once kept (a standard invoice), else the XML signed
         here (a simplified invoice, or a standard one whose copy is not kept). None for a copy changed after it was
-        received."""
+        received, or held on a record that is not final (_holds_a_final_copy)."""
         if self.cleared_xml:
             return self.get_cleared_xml()
         return self.get_signed_xml()
@@ -934,6 +945,14 @@ def logged_answers(siaf_name: str) -> list[str]:
 
 def _legal_xml_or_throw(siaf: SalesInvoiceAdditionalFields) -> str:
     xml = siaf.get_legal_xml()
+    if xml is None and siaf.cleared_xml and not siaf._holds_a_final_copy():
+        fthrow(
+            ft(
+                "ZATCA's cleared copy of $invoice is not final yet (its record is not submitted, or not marked as "
+                'kept), so it is not used',
+                invoice=siaf.sales_invoice,
+            )
+        )
     if xml is None and siaf.cleared_xml:
         fthrow(
             ft(
