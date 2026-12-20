@@ -1050,6 +1050,34 @@ class TestUnclearedTaxInvoiceAlert(_SendingTestCase):
         self.assertIn('ksa_compliance.zatca_sending.alert_uncleared_standard', cron['*/10 * * * *'])
 
 
+class TestRecordCreationIndex(ZeroneSiteTestCase):
+    # review of PR 30 (APPROVE at af53db0a, a permanent addition): the alert's 7-day window reads the record's creation,
+    # so the app itself makes sure that column has an index, not only Frappe v16's patch.
+    def test_the_patch_is_registered_and_leaves_the_index_in_place(self):
+        from ksa_compliance.patches import _2026_12_20_index_siaf_creation as patch
+
+        patches = frappe.get_pymodule_path('ksa_compliance', 'patches.txt')
+        with open(patches, encoding='utf-8') as handle:
+            self.assertIn('ksa_compliance.patches._2026_12_20_index_siaf_creation', handle.read().split())
+        with mock.patch.object(frappe.db, 'add_index', wraps=frappe.db.add_index) as add:
+            patch.execute()
+            patch.execute()  # runs again harmlessly
+        add.assert_not_called()  # the site already has it (Frappe v16), so nothing is altered
+        self.assertTrue(frappe.db.get_column_index(f'tab{SIAF}', 'creation', unique=False))
+
+    def test_a_site_without_the_index_gets_frappes_own_one(self):
+        from ksa_compliance.patches import _2026_12_20_index_siaf_creation as patch
+
+        # No DDL here: an ALTER TABLE would end the test's savepoint. The lookups say «no index»; the add is watched.
+        with (
+            mock.patch.object(frappe.db, 'get_column_index', return_value=None),
+            mock.patch.object(frappe.db, 'has_index', return_value=()),
+            mock.patch.object(frappe.db, 'add_index') as add,
+        ):
+            patch.execute()
+        add.assert_called_once_with(SIAF, ['creation'], index_name='creation')
+
+
 class TestRealCompanyAndRecipientFilters(_SendingTestCase):
     """The company filter and the alert's recipients with real settings, users, roles and user permissions."""
 

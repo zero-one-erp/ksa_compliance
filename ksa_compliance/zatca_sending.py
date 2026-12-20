@@ -992,7 +992,13 @@ def invoice_reason(invoice_doctype: str, invoice: str) -> dict:
     """Why an invoice's latest ZATCA record stands where it does, as the sending list says it (_status_row):
     {'reason_code', 'reason', 'rule_codes', 'http_code'}, empty when it has no record. For a screen of one invoice
     (zerone_business's invoice banner, owner D-20261124-1010 «zatcareason A»). Not whitelisted: its caller has already
-    checked that the reader may read the invoice. ZATCA's answer's text never leaves this module."""
+    checked that the reader may read the invoice. ZATCA's answer's text never leaves this module.
+
+    Not covered: a held invoice (an opening balance, or a note on one; openings.py). Its old waiting record gets the
+    words of its integration status here (e.g. «not sent yet»), not _status_row's openings.held_message, because the
+    held check builds the whole invoice (openings.is_held loads the document and the opening it returns) and this
+    answers from the record alone. The one caller asks openings.is_held first and shows its own «held» state, so it
+    never asks this for a held invoice; a new caller that may meet one must do the same (review N7 of PR 30)."""
     none = {'reason_code': '', 'reason': '', 'rule_codes': [], 'http_code': None}
     siaf = frappe.db.get_value(
         SIAF,
