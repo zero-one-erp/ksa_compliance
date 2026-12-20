@@ -112,8 +112,7 @@ def send_feedback_email(company: str, subject: str, description: str, attachment
             frappe.response['success'] = False
         except HTTPError as e:
             frappe.log_error(frappe.get_traceback(), 'Feedback Email Error')
-            error = e.response
-            logger.error(f'An HTTP error occurred: {error}')
+            logger.error(f'An HTTP error occurred: {e.response.status_code}')
             # ZR-2714: the mail service's answer may echo the mail; its size and hash only
             logger.info(f'Response: {log_safety.text_summary(e.response.text)}')
 

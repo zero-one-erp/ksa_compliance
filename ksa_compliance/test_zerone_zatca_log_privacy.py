@@ -108,15 +108,8 @@ class TestDownloadsCheckTheRecord(ZeroneSiteTestCase):
             siaf.business_settings, siaf.docstatus, siaf.invoice_xml = unit, 1, f'<Invoice>{unit}</Invoice>'
             siaf.db_insert()
 
-        user = frappe.new_doc('User')
-        user.name = user.email = self.USER
-        user.first_name, user.enabled, user.user_type = 'reader', 1, 'System User'
-        user.db_insert()
-        role = frappe.new_doc('Has Role')
-        role.name, role.parent, role.parenttype, role.parentfield, role.idx, role.role = (
-            f'{self.USER}-System Manager', self.USER, 'User', 'roles', 1, 'System Manager'
-        )
-        role.db_insert()
+        # System Manager reads the records; Accounts User reads and prints the invoices (both checked since r3)
+        _user(self.USER, 'System Manager', 'Accounts User')
         permission = frappe.new_doc('User Permission')
         permission.name = f'{self.USER}-unit-a'
         permission.user, permission.allow, permission.for_value = self.USER, 'ZATCA Business Settings', '_ZL-UNIT-A'
@@ -285,6 +278,33 @@ class TestPrecomputedDownloadChecksTheRecord(_OneInvoiceUser):
         self.assertEqual(frappe.response.filecontent, '<Invoice>_ZL-A-INV</Invoice>')
         with self.assertRaises(frappe.PermissionError):
             zatca_precomputed_invoice.download_xml('_ZL-B-INV-PRE')
+
+
+class TestTheXmlChecksTheInvoice(_OneInvoiceUser):
+    """ZR-2708, review r3 B1: the record's invoice is a dynamic link, so the record check never sees a user permission
+    on it; the XML download asks for read on the invoice itself."""
+
+    def setUp(self):
+        super().setUp()
+        _siaf_for('_ZL-A-SIAF', '_ZL-A-INV')
+        _siaf_for('_ZL-B-SIAF', '_ZL-B-INV')
+
+    def test_the_users_invoice_is_served_and_another_is_refused(self):
+        frappe.set_user(self.USER)
+        siaf_module.download_xml('_ZL-A-SIAF')
+        self.assertEqual(frappe.response.filecontent, '<Invoice>_ZL-A-INV</Invoice>')
+        frappe.response.filecontent = None
+        with self.assertRaises(frappe.PermissionError):
+            siaf_module.download_xml('_ZL-B-SIAF')
+        self.assertIsNone(frappe.response.filecontent)
+
+    def test_a_record_without_its_invoice_doctype_is_refused(self):
+        # Review r3 N1: both links are required; a damaged record is refused, never checked at the doctype level
+        frappe.db.set_value(SIAF, '_ZL-A-SIAF', 'invoice_doctype', '', update_modified=False)
+        with self.assertRaises(frappe.PermissionError):
+            siaf_module.download_xml('_ZL-A-SIAF')  # even as Administrator
+        with self.assertRaises(frappe.PermissionError):
+            siaf_module.fix_rejection('_ZL-A-SIAF')
 
 
 class TestThePdfChecksTheInvoice(_OneInvoiceUser):
