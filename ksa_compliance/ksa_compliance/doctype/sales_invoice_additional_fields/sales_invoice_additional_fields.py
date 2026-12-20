@@ -700,7 +700,8 @@ def download_xml(id: str):
     Frappe doesn't know how to display an XML field without escaping it, so we made the field hidden. The only way
     for users to view the XML is to download it through this endpoint
     """
-    frappe.has_permission('Sales Invoice Additional Fields', throw=True)
+    # The record itself, so user permissions apply (ZR-2708), not only the doctype-level read right
+    frappe.has_permission('Sales Invoice Additional Fields', doc=id, throw=True)
 
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
 
@@ -789,7 +790,8 @@ def check_pdf_a3b_support(id: str):
 
 @frappe.whitelist()
 def download_zatca_pdf(id: str, print_format: str = 'ZATCA Phase 2 Print Format', lang: str = 'en'):
-    frappe.has_permission('Sales Invoice Additional Fields', throw=True)
+    # The record itself, so user permissions apply (ZR-2708), not only the doctype-level read right
+    frappe.has_permission('Sales Invoice Additional Fields', doc=id, throw=True)
 
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
     sales_invoice_doc = cast(SalesInvoice, frappe.get_doc('Sales Invoice', siaf.sales_invoice))
