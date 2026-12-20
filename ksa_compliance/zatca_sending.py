@@ -337,7 +337,8 @@ def send_now(invoice: str, invoice_doctype: str = 'Sales Invoice') -> dict:
     'integration_status', 'status_group', 'message'}: `sent` is true only when ZATCA accepted it; `outcome` is 'sent',
     'failed' (refused for good: Rejected, Clearance switched off) or 'retrying' (still pending; a later run tries again).
     `http_code` is ZATCA's HTTP answer (0: none); `reason_code` says why it stands there (rules.REASON_CODES, e.g.
-    'credentials_refused'), so a screen never reads the code out of the message (ZR-957)."""
+    'credentials_refused'), so a screen never reads the code out of the message (ZR-957), and `reason` says it in the
+    reader's language (reason_words; the screens' toast after «Send», owner D-20261124-1010 «zatcareason A»)."""
     return _send_now(invoice, invoice_doctype)
 
 
@@ -697,6 +698,7 @@ def _send_now(invoice: str, invoice_doctype: str) -> dict:
         'message': result['message'],
         'http_code': result['http_code'],
         'reason_code': result['reason_code'],
+        'reason': reason_words(result['reason_code']),
     }
 
 
@@ -979,6 +981,30 @@ def reason_words(reason_code: str) -> str:
         ),
     }
     return words.get(reason_code, '')
+
+
+def invoice_reason(invoice_doctype: str, invoice: str) -> dict:
+    """Why an invoice's latest ZATCA record stands where it does, as the sending list says it (_status_row):
+    {'reason_code', 'reason', 'rule_codes', 'http_code'}, empty when it has no record. For a screen of one invoice
+    (zerone_business's invoice banner, owner D-20261124-1010 «zatcareason A»). Not whitelisted: its caller has already
+    checked that the reader may read the invoice. ZATCA's answer's text never leaves this module."""
+    none = {'reason_code': '', 'reason': '', 'rule_codes': [], 'http_code': None}
+    siaf = frappe.db.get_value(
+        SIAF,
+        {'sales_invoice': invoice, 'invoice_doctype': invoice_doctype, 'is_latest': 1},
+        ['name', 'integration_status', 'last_attempt'],
+        as_dict=True,
+    )
+    if not siaf:
+        return none
+    answer = _latest_answers([siaf.name]).get(siaf.name)
+    http_code = answer.get('http_code') if answer else None
+    reason_code = rules.send_reason(siaf.integration_status, http_code, attempted=bool(siaf.last_attempt))
+    codes = []
+    if reason_code in ('rejected', 'warnings') and answer:
+        codes = rules.rule_codes(answer.get('message'), warnings=reason_code == 'warnings')
+    words = reason_words(reason_code)
+    return {'reason_code': reason_code, 'reason': words, 'rule_codes': codes, 'http_code': http_code}
 
 
 def _status_row(

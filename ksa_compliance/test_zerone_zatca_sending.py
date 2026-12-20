@@ -818,6 +818,20 @@ class TestStatusList(_SendingTestCase):
             row['reason'], '«ZATCA did not answer, or its answer could not be read; it will be tried again»'
         )
 
+    def test_one_invoices_reason_is_the_lists(self):
+        # zatcareason A: the invoice screen's banner (zerone_business) says the same as the sending list's row
+        now = now_datetime()
+        rejected = '{"validationResults": {"errorMessages": [{"code": "BR-KSA-17", "message": "Buyer Ahmad"}]}}'
+        self._log('_ZS-LOG-7', '_ZS-SIAF-FAILED', '_ZS-FAILED', 400, rejected, now - datetime.timedelta(hours=2))
+        self._log('_ZS-LOG-8', '_ZS-SIAF-PENDING', '_ZS-PENDING', 429, '{}', now - datetime.timedelta(hours=1))
+        rows = self._rows()
+        for name in ('_ZS-SENT', '_ZS-PENDING', '_ZS-FAILED'):
+            one = zatca_sending.invoice_reason('Sales Invoice', name)
+            self.assertEqual(one, {key: rows[name][key] for key in one}, name)
+        self.assertEqual(zatca_sending.invoice_reason('Sales Invoice', '_ZS-PENDING')['reason_code'], 'authority_busy')
+        self.assertNotIn('Ahmad', str(zatca_sending.invoice_reason('Sales Invoice', '_ZS-FAILED')))
+        self.assertEqual(zatca_sending.invoice_reason('Sales Invoice', '_ZS-NOSIAF')['reason'], '')  # no record
+
 
 class TestReportingLimitAlert(_SendingTestCase):
     def test_alerts_once_per_invoice_past_the_threshold(self):
@@ -1697,6 +1711,8 @@ class TestRefusedCertificateBackOff(_RealSubmitTestCase):
         result, _log_error = self._send(401, '_ZS-INV-2')  # the admin tries: ZATCA is asked
         self.assertEqual(self._tries(), 2)
         self.assertEqual((result['reason_code'], result['http_code']), ('credentials_refused', 401))
+        # the toast's words (zatcareason A): the screens show them; they never read the code out of the message
+        self.assertEqual(result['reason'], zatca_sending.reason_words('credentials_refused'))
         # a refusal during the wait does not add one (the steps follow time, not how many sends were made)
         self.assertEqual(zatca_sending.sender_backoff(self.SENDER)['refusals'], 1)
 
