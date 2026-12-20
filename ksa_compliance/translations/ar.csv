@@ -448,6 +448,8 @@ Unknown status group: {0},مجموعة حالة غير معروفة: {0}
 Unsupported invoice type: {0},نوع فاتورة غير مدعوم: {0}
 ZATCA: simplified invoice {0} is not reported yet; {1} hours remain of the 24 hour limit,زاتكا: الفاتورة الضريبية المبسطة {0} لم يُبلَّغ عنها بعد؛ تبقّى {1} ساعة من مهلة الـ 24 ساعة
 ZATCA: simplified invoice {0} is past the 24 hour reporting limit and not reported yet,زاتكا: تجاوزت الفاتورة الضريبية المبسطة {0} مهلة الإبلاغ البالغة 24 ساعة ولم يُبلَّغ عنها بعد
+ZATCA: tax invoice {0} was issued at {1} and ZATCA has not cleared it yet,زاتكا: الفاتورة الضريبية {0} صدرت {1} ولم تعتمدها زاتكا بعد
+"ZATCA: tax invoices ZATCA has not cleared an hour after their issue: {0}; the oldest is {1}, issued at {2}",زاتكا: فواتير ضريبية لم تعتمدها زاتكا بعد ساعة من إصدارها: {0}؛ أقدمها {1} وقد صدرت {2}
 {0} cannot be sent again: its ZATCA status is final ({1}),لا يمكن إرسال {0} مرة أخرى: حالتها في زاتكا نهائية ({1})
 {0} has no ZATCA data to send yet,لا توجد بيانات زاتكا للفاتورة {0} لإرسالها بعد
 {0} is already being sent to ZATCA,{0} قيد الإرسال إلى زاتكا بالفعل
@@ -508,7 +510,7 @@ ZATCA answered with an error on its side; it will be tried again,ردّت زات
 ZATCA accepted it with warnings,قبلتها زاتكا مع تحذيرات
 ZATCA already had this invoice from an earlier send,لدى زاتكا هذه الفاتورة من إرسال سابق
 ZATCA rejected the invoice; correct it and send it again,رفضت زاتكا الفاتورة؛ صحّحها وأرسلها مرة أخرى
-ZATCA had switched clearance off; the invoice was not cleared,كانت زاتكا قد أوقفت الاعتماد؛ لم تُعتمد الفاتورة
+ZATCA had switched clearance off; the invoice was not cleared,كانت زاتكا قد أوقفت الاعتماد؛ لم تعتمد زاتكا الفاتورة
 ZATCA did not take the invoice,لم تقبل زاتكا الفاتورة
 "Not sent: a problem on this side stopped it before ZATCA was asked (the ZATCA settings, the certificate or the invoice data); see the Error Log",لم تُرسل: أوقفتها مشكلة من جهتنا قبل سؤال زاتكا (إعدادات زاتكا أو الشهادة أو بيانات الفاتورة)؛ راجع سجل الأخطاء
 ZATCA Integration Status,حالة التكامل مع زاتكا
