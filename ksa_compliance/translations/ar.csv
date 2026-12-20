@@ -500,3 +500,13 @@ The ZATCA unit {0} is not of the company of {1}.,وحدة الفوترة الإ�
 "Only the platform owner can move the default ZATCA unit of {0}, or make the replacement of its revoked default unit while another unit is active.",لا ينقل وحدة الفوترة الإلكترونية الافتراضية لـ {0} إلا مالك المنصة، ولا ينشئ بديل وحدتها الافتراضية الملغاة ما دامت لها وحدة نشطة أخرى إلا هو.
 {0} has no active default ZATCA unit: make the replacement of its revoked default unit first (Create New from it).,ليس لدى {0} وحدة فوترة إلكترونية افتراضية نشطة: أنشئ أولًا بديل وحدتها الافتراضية الملغاة (إنشاء جديد منها).
 "The replacement of {0}'s default ZATCA unit {1} keeps its unit name {2}: only the same unit, renewed, takes the default.",بديل وحدة الفوترة الإلكترونية الافتراضية {1} لدى {0} يحتفظ باسم وحدتها {2}: لا يأخذ الوحدة الافتراضية إلا الوحدة نفسها بعد تجديدها.
+Not sent to ZATCA yet; it waits for its turn,لم تُرسل إلى زاتكا بعد؛ تنتظر دورها
+"ZATCA did not answer, or its answer could not be read; it will be tried again",لم تُجب زاتكا، أو تعذّرت قراءة ردّها؛ ستُعاد المحاولة
+ZATCA asked to wait (too many requests); it will be tried again,طلبت زاتكا الانتظار (طلبات كثيرة)؛ ستُعاد المحاولة
+ZATCA answered with an error on its side; it will be tried again,ردّت زاتكا بخطأ من جهتها؛ ستُعاد المحاولة
+"ZATCA refused the certificate or secret, not the invoice; renew the certificate or fix the secret in the ZATCA settings",رفضت زاتكا الشهادة أو السر لا الفاتورة؛ جدّد الشهادة أو صحّح السر في إعدادات زاتكا
+ZATCA accepted it with warnings,قبلتها زاتكا مع تحذيرات
+ZATCA already had this invoice from an earlier send,لدى زاتكا هذه الفاتورة من إرسال سابق
+ZATCA rejected the invoice; correct it and send it again,رفضت زاتكا الفاتورة؛ صحّحها وأرسلها مرة أخرى
+ZATCA had switched clearance off; the invoice was not cleared,كانت زاتكا قد أوقفت الاعتماد؛ لم تُعتمد الفاتورة
+ZATCA did not take the invoice,لم تقبل زاتكا الفاتورة

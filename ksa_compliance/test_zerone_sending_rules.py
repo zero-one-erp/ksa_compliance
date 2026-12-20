@@ -305,6 +305,126 @@ class TestTransactionFromXml(unittest.TestCase):
             self.assertIsNone(rules.transaction_from_xml(xml), xml)
 
 
+class TestRefusedCredentialsBackOff(unittest.TestCase):
+    """ZR-963: after ZATCA refuses a sender's certificate or secret, the automatic runs wait 1, 2, 4, 8, 16 hours,
+    then a day, before trying it again; any answer about an invoice itself ends the wait."""
+
+    NOW = D(2026, 12, 20, 10, 0)
+
+    def test_the_wait_doubles_up_to_a_day(self):
+        hours = [rules.auth_backoff(n).total_seconds() / 3600 for n in range(0, 9)]
+        self.assertEqual(hours, [0, 1, 2, 4, 8, 16, 24, 24, 24])
+
+    def test_each_refusal_in_a_row_adds_one(self):
+        state = None
+        for refusals, code in enumerate((401, 403, 401), start=1):
+            state = rules.next_backoff(state, code, self.NOW)
+            self.assertEqual(state['refusals'], refusals)
+            self.assertEqual(state['until'], (self.NOW + rules.auth_backoff(refusals)).isoformat())
+
+    def test_any_other_answer_ends_it_and_no_answer_changes_nothing(self):
+        refused = rules.next_backoff(None, 401, self.NOW)
+        for code in (200, 202, 208, 303, 400, 409, 429, 500, 503):
+            self.assertIsNone(rules.next_backoff(refused, code, self.NOW), code)
+        for code in (0, None):
+            self.assertEqual(rules.next_backoff(refused, code, self.NOW), refused, code)
+            self.assertIsNone(rules.next_backoff(None, code, self.NOW), code)
+
+    def test_it_holds_until_a_little_before_its_end(self):
+        state = rules.next_backoff(None, 401, self.NOW)  # until 11:00
+        self.assertTrue(rules.backoff_holds(state, self.NOW))
+        self.assertTrue(rules.backoff_holds(state, D(2026, 12, 20, 10, 54)))
+        # the next hourly run may start a minute or two early; it is that run's try
+        self.assertFalse(rules.backoff_holds(state, D(2026, 12, 20, 10, 58)))
+        self.assertFalse(rules.backoff_holds(state, D(2026, 12, 20, 11, 30)))
+
+    def test_no_state_or_a_broken_one_holds_nothing(self):
+        for state in (None, {}, {'refusals': 2}, {'until': 'yesterday'}, 'junk'):
+            self.assertFalse(rules.backoff_holds(state, self.NOW), state)
+
+
+class TestWhatCameOfIt(unittest.TestCase):
+    """The sending list's outcome and reason per invoice, as fixed codes (ZR-957: the screens matched «401» in the
+    message text)."""
+
+    def test_the_outcome_tells_cleared_from_reported(self):
+        cases = (
+            ('Accepted', True, 'cleared'),
+            ('Accepted with warnings', True, 'cleared'),
+            ('Duplicate', True, 'cleared'),
+            ('Accepted', False, 'reported'),
+            ('Duplicate', False, 'reported'),
+            ('Rejected', True, 'failed'),
+            ('Clearance switched off', True, 'failed'),
+            ('Resend', True, 'waiting'),
+            ('Ready For Batch', False, 'waiting'),
+            ('Corrected', False, 'waiting'),
+            (None, False, 'waiting'),
+            ('', True, 'waiting'),
+        )
+        for status, standard, expected in cases:
+            self.assertEqual(rules.report_outcome(status, standard), expected, (status, standard))
+
+    def test_the_reason_of_each_status_and_answer(self):
+        cases = (
+            ('Accepted', 200, True, ''),
+            ('Accepted with warnings', 202, True, 'warnings'),
+            ('Duplicate', 409, True, 'already_at_zatca'),
+            ('Rejected', 400, True, 'rejected'),
+            ('Clearance switched off', 303, True, 'clearance_switched_off'),
+            ('Something new', 418, True, 'failed'),
+            ('Ready For Batch', None, False, 'not_sent_yet'),
+            (None, None, False, 'not_sent_yet'),
+            ('Resend', None, True, 'no_answer'),
+            ('Resend', 0, True, 'no_answer'),
+            ('Resend', 401, True, 'credentials_refused'),
+            ('Resend', 403, True, 'credentials_refused'),
+            ('Resend', 429, True, 'authority_busy'),
+            ('Resend', 503, True, 'authority_error'),
+            ('Resend', 413, True, 'authority_error'),
+            ('Corrected', 500, True, 'authority_error'),
+        )
+        for status, code, attempted, expected in cases:
+            reason = rules.send_reason(status, code, attempted)
+            self.assertEqual(reason, expected, (status, code, attempted))
+            self.assertIn(reason, rules.REASON_CODES)
+
+    def test_every_http_answer_gives_a_known_reason(self):
+        for code in (0, 200, 202, 208, 303, 400, 401, 403, 409, 413, 429, 500, 503, 504, 599):
+            status = rules.integration_status_for(code)
+            self.assertIn(rules.send_reason(status, code, True), rules.REASON_CODES, code)
+
+    def test_the_rule_codes_of_a_rejection_never_its_text(self):
+        answer = json.dumps(
+            {
+                'validationResults': {
+                    'errorMessages': [
+                        {'code': 'BR-KSA-17', 'message': 'Buyer street Ahmad 5'},
+                        {'code': 'BR-CO-13', 'message': 'x'},
+                        {'code': 'BR-KSA-17', 'message': 'again'},
+                    ],
+                    'warningMessages': [{'code': 'BR-KSA-08', 'message': 'w'}],
+                }
+            }
+        )
+        self.assertEqual(rules.rule_codes(answer), ['BR-KSA-17', 'BR-CO-13'])
+        self.assertEqual(rules.rule_codes(answer, warnings=True), ['BR-KSA-08'])
+        self.assertNotIn('Ahmad', ' '.join(rules.rule_codes(answer)))
+
+    def test_the_rule_codes_of_the_older_shapes(self):
+        # the 400 path keeps ZATCA's answer as it came: {'errors': [...]} or text naming the codes
+        self.assertEqual(rules.rule_codes('{"errors": [{"code": "invalid-invoice-hash"}]}'), ['invalid-invoice-hash'])
+        text = 'HTTP 400 {"type":"ERROR","code":"XSD_ZATCA_INVALID","message":"<x/>"} trailing'
+        self.assertEqual(rules.rule_codes(text), ['XSD_ZATCA_INVALID'])
+        for answer in (None, '', '{}', '[]', 'gateway timeout', '{"errors": "nope"}'):
+            self.assertEqual(rules.rule_codes(answer), [], answer)
+
+    def test_odd_codes_are_dropped_and_the_list_is_capped(self):
+        many = [{'code': f'BR-{n:02d}'} for n in range(20)] + [{'code': 'a b<script>'}, {'code': ''}, {'nocode': 1}]
+        codes = rules.rule_codes(json.dumps({'validationResults': {'errorMessages': many}}))
+        self.assertEqual(codes, [f'BR-{n:02d}' for n in range(rules.MAX_RULE_CODES)])
+
+
 class TestArabic(unittest.TestCase):
     """Every message the sending code shows and every field label it added has an Arabic row in ar.csv."""
 

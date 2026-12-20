@@ -104,7 +104,15 @@ def send_pending(siaf_name: str) -> dict:
         row = frappe.db.get_value(
             SIAF,
             siaf_name,
-            ['docstatus', 'integration_status', 'is_latest', 'invoice_doctype', 'sales_invoice'],
+            [
+                'docstatus',
+                'integration_status',
+                'is_latest',
+                'invoice_doctype',
+                'sales_invoice',
+                'business_settings',
+                'precomputed_invoice',
+            ],
             as_dict=True,
             for_update=True,
         )
@@ -151,6 +159,9 @@ def send_pending(siaf_name: str) -> dict:
 
         status = frappe.db.get_value(SIAF, siaf_name, 'integration_status')
         http_code = doc.flags.get('zatca_http_status_code')
+        # The automatic runs back off a sender whose certificate or secret ZATCA refused (ZR-963); every sender's
+        # answer counts, «send now» included, so a fixed certificate ends the wait at its first accepted send
+        note_answer(sender_of(row), http_code)
         if status == 'Resend' and rules.is_auth_failure(http_code):
             # ZATCA refused the certificate or secret, not the invoice (ZR-468): say what to fix
             message = _(
@@ -166,10 +177,12 @@ def send_pending(siaf_name: str) -> dict:
         elif is_ok(result):
             # ZATCA answered: say so in the user's language (the submit path's own text is English, for the log)
             message = _('Invoice sent to ZATCA. Integration status: {0}').format(_(status or ''))
-        return _send_result(siaf_name, status, message, None)
+        return _send_result(siaf_name, status, message, None, http_code)
 
 
-def _send_result(siaf_name, status, message, skipped) -> dict:
+def _send_result(siaf_name, status, message, skipped, http_code: Optional[int] = None) -> dict:
+    """`http_code`: ZATCA's HTTP answer to this send (0: none; None: not known). `reason_code`: why the invoice now
+    stands where it does (rules.REASON_CODES), '' when no send was made; the screens read it, not the message."""
     outcome = rules.send_outcome(status)
     return {
         'siaf': siaf_name,
@@ -178,7 +191,68 @@ def _send_result(siaf_name, status, message, skipped) -> dict:
         'integration_status': status or '',
         'message': message,
         'skipped': skipped,
+        'http_code': http_code,
+        'reason_code': '' if skipped else rules.send_reason(status, http_code, attempted=True),
     }
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Backing off a refused certificate or secret (ZR-963; the rule: rules.next_backoff)
+
+BACKOFF_CACHE_SECONDS = 48 * 3600  # well above the longest wait (24 hours); a refusal in a row writes it again
+
+
+def sender_of(row) -> str:
+    """Whose certificate and secret send this record: a device's (an invoice it computed), else its signing unit
+    (stored on it), else its company's default unit. The key of the back-off."""
+    if row.get('precomputed_invoice'):
+        device = frappe.db.get_value('ZATCA Precomputed Invoice', row.get('precomputed_invoice'), 'device_id')
+        return f'egs:{device}'
+    if row.get('business_settings'):
+        return f'unit:{row.get("business_settings")}'
+    company = frappe.db.get_value(row.get('invoice_doctype'), row.get('sales_invoice'), 'company')
+    return f'company:{company}'
+
+
+def _backoff_key(sender: str) -> str:
+    return f'ksa_compliance:zatca_auth_backoff:{sender}'
+
+
+def sender_backoff(sender: str) -> Optional[dict]:
+    """The sender's back-off ({'refusals', 'until'}), or None. Read from Redis each time, never this process's copy:
+    a «send now» in another worker may have ended it."""
+    state = frappe.cache.get_value(_backoff_key(sender), expires=True, use_local_cache=False)
+    return state if isinstance(state, dict) else None
+
+
+def note_answer(sender: str, http_code: Optional[int]) -> None:
+    """Records ZATCA's answer to one of the sender's sends in its back-off. Never raises: a cache that cannot be
+    written only means the next run tries again, as before."""
+    try:
+        state = sender_backoff(sender)
+        new = rules.next_backoff(state, http_code, now_datetime())
+        if new == state:
+            return
+        if new is None:
+            frappe.cache.delete_value(_backoff_key(sender))
+            logger.info(f'ZATCA took a send of {sender} again; its back-off ends')
+            return
+        frappe.cache.set_value(_backoff_key(sender), new, expires_in_sec=BACKOFF_CACHE_SECONDS)
+        logger.warning(
+            f'ZATCA refused the certificate or secret of {sender} ({new["refusals"]} in a row); the automatic '
+            f'runs try it again after {new["until"]}'
+        )
+    except Exception:
+        logger.error(f'Could not record the ZATCA back-off of {sender}', exc_info=True)
+
+
+def held_back(sender: str, now: Optional[datetime.datetime] = None) -> bool:
+    """Whether the automatic runs leave this sender alone now (its certificate or secret was refused lately)."""
+    try:
+        return rules.backoff_holds(sender_backoff(sender), now or now_datetime())
+    except Exception:
+        logger.error(f'Could not read the ZATCA back-off of {sender}', exc_info=True)
+        return False
 
 
 def send_pending_job(siaf_name: str) -> None:
@@ -198,7 +272,9 @@ def send_now(invoice: str, invoice_doctype: str = 'Sales Invoice') -> dict:
     PermissionError if the caller may not submit it; and ValidationError if it has nothing pending (its status is
     final) or if a send is already running. Returns the invoice's row: {'invoice', 'invoice_doctype', 'siaf', 'sent', 'outcome',
     'integration_status', 'status_group', 'message'}: `sent` is true only when ZATCA accepted it; `outcome` is 'sent',
-    'failed' (refused for good: Rejected, Clearance switched off) or 'retrying' (still pending; a later run tries again)."""
+    'failed' (refused for good: Rejected, Clearance switched off) or 'retrying' (still pending; a later run tries again).
+    `http_code` is ZATCA's HTTP answer (0: none); `reason_code` says why it stands there (rules.REASON_CODES, e.g.
+    'credentials_refused'), so a screen never reads the code out of the message (ZR-957)."""
     return _send_now(invoice, invoice_doctype)
 
 
@@ -556,6 +632,8 @@ def _send_now(invoice: str, invoice_doctype: str) -> dict:
         'integration_status': result['integration_status'],
         'status_group': rules.status_group(result['integration_status']),
         'message': result['message'],
+        'http_code': result['http_code'],
+        'reason_code': result['reason_code'],
     }
 
 
@@ -596,6 +674,10 @@ def get_sending_status(
     'amount_desc', 'amount_asc'); without it, sort: 'newest' (the default) or 'oldest' first.
     Only companies with active ZATCA settings that the user may read are listed, under the invoice's own permissions.
     `paused_companies` names the listed companies whose automatic sending is paused.
+    Each row says what came of the invoice and why: `outcome` ('cleared' a standard one ZATCA took, 'reported' a
+    simplified one, 'failed', 'waiting' or 'held'), `reason_code` (rules.REASON_CODES), `reason` (those words in the
+    reader's language), `rule_codes` (ZATCA's rule codes of a rejection or of its warnings, never its text) and
+    `http_code` (ZATCA's latest HTTP answer about it; None when it has none on record).
     """
     if invoice_doctype not in INVOICE_DOCTYPES:
         frappe.throw(_('Unsupported invoice type: {0}').format(invoice_doctype))
@@ -708,7 +790,8 @@ def get_sending_status(
         as_dict=True,
     )
 
-    data = [_status_row(row, invoice_doctype, now, held) for row in rows]
+    answers = _latest_answers([row.siaf for row in rows if row.siaf])
+    data = [_status_row(row, invoice_doctype, now, held, answers.get(row.siaf)) for row in rows]
     return {
         'data': data,
         'total': total,
@@ -787,7 +870,53 @@ def _held(invoice_doctype: str) -> tuple[str, ...]:
     return ('', *(row['invoice'] for row in openings.held_records() if row['doctype'] == invoice_doctype))
 
 
-def _status_row(row, invoice_doctype: str, now: datetime.datetime, held: tuple[str, ...] = ()) -> dict:
+def _latest_answers(siafs: list[str]) -> dict[str, dict]:
+    """ZATCA's latest answer on record about each of these additional fields (its integration log): {siaf:
+    {'http_code', 'message'}}. Read here only to derive the reason and the rule codes; the answer's text never
+    leaves this module."""
+    if not siafs:
+        return {}
+    log = '`tabZATCA Integration Log`'
+    rows = frappe.db.sql(
+        f"""select l.invoice_additional_fields_reference as siaf, l.zatca_http_status_code as http_code,
+                l.zatca_message as message
+            from {log} l
+            join (select invoice_additional_fields_reference as ref, max(creation) as at from {log}
+                where invoice_additional_fields_reference in %(siafs)s group by invoice_additional_fields_reference) m
+                on m.ref = l.invoice_additional_fields_reference and m.at = l.creation""",
+        {'siafs': tuple(siafs)},
+        as_dict=True,
+    )
+    answers: dict[str, dict] = {}
+    for row in rows:
+        answers.setdefault(row.siaf, {'http_code': row.http_code, 'message': row.message})
+    return answers
+
+
+def reason_words(reason_code: str) -> str:
+    """The reason (rules.REASON_CODES) in the reader's language; '' for none. 'held' has its own words
+    (openings.held_message)."""
+    words = {
+        'not_sent_yet': _('Not sent to ZATCA yet; it waits for its turn'),
+        'no_answer': _('ZATCA did not answer, or its answer could not be read; it will be tried again'),
+        'authority_busy': _('ZATCA asked to wait (too many requests); it will be tried again'),
+        'authority_error': _('ZATCA answered with an error on its side; it will be tried again'),
+        'credentials_refused': _(
+            'ZATCA refused the certificate or secret, not the invoice; renew the certificate or fix the secret in '
+            'the ZATCA settings'
+        ),
+        'warnings': _('ZATCA accepted it with warnings'),
+        'already_at_zatca': _('ZATCA already had this invoice from an earlier send'),
+        'rejected': _('ZATCA rejected the invoice; correct it and send it again'),
+        'clearance_switched_off': _('ZATCA had switched clearance off; the invoice was not cleared'),
+        'failed': _('ZATCA did not take the invoice'),
+    }
+    return words.get(reason_code, '')
+
+
+def _status_row(
+    row, invoice_doctype: str, now: datetime.datetime, held: tuple[str, ...] = (), answer: Optional[dict] = None
+) -> dict:
     has_siaf = bool(row.siaf)
     is_held = row.invoice in held
     group = HELD if is_held else rules.status_group(row.integration_status, has_siaf)
@@ -796,7 +925,22 @@ def _status_row(row, invoice_doctype: str, now: datetime.datetime, held: tuple[s
         invoice_type = 'Standard' if rules.is_standard_transaction(row.invoice_type_transaction) else 'Simplified'
     issued_at = _issued_at(row.posting_date, row.posting_time)
     pending_simplified = group == 'not_sent' and invoice_type == 'Simplified'
+    http_code = answer.get('http_code') if answer else None
+    status = row.integration_status if has_siaf else None
+    if is_held:
+        outcome, reason_code, codes = HELD, 'held', []
+    else:
+        outcome = rules.report_outcome(status, invoice_type == 'Standard')
+        reason_code = rules.send_reason(status, http_code, attempted=bool(row.last_attempt))
+        codes = []
+        if reason_code in ('rejected', 'warnings') and answer:
+            codes = rules.rule_codes(answer.get('message'), warnings=reason_code == 'warnings')
     return {
+        'outcome': outcome,
+        'reason_code': reason_code,
+        'reason': openings.held_message(row.invoice) if is_held else reason_words(reason_code),
+        'rule_codes': codes,
+        'http_code': http_code,
         'invoice': row.invoice,
         'invoice_doctype': invoice_doctype,
         'company': row.company,

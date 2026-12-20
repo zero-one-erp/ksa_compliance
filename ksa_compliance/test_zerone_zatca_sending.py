@@ -117,6 +117,9 @@ class _SendingTestCase(ZeroneSiteTestCase):
             companies = mock.patch.object(zatca_sending, '_readable_zatca_companies', return_value=[COMPANY])
             companies.start()
             self.addCleanup(companies.stop)
+        # The back-off of a refused certificate lives in Redis, which no rollback undoes: none before, none after
+        frappe.cache.delete_keys(zatca_sending._backoff_key(''))
+        self.addCleanup(frappe.cache.delete_keys, zatca_sending._backoff_key(''))
 
     def tearDown(self):
         frappe.local.message_log = []
@@ -754,6 +757,66 @@ class TestStatusList(_SendingTestCase):
             zatca_sending.get_sending_status(status_group='bogus')
         with self.assertRaises(frappe.ValidationError):
             zatca_sending.get_sending_status(invoice_doctype='Journal Entry')
+
+    def _log(self, name, siaf, invoice, code, message, at):
+        doc = frappe.new_doc('ZATCA Integration Log')
+        doc.name, doc.invoice_doctype, doc.invoice_reference = name, 'Sales Invoice', invoice
+        doc.invoice_additional_fields_reference, doc.zatca_http_status_code = siaf, code
+        doc.zatca_message, doc.status = message, zatca_sending.rules.integration_status_for(code)
+        doc.creation = doc.modified = at
+        doc.db_insert()
+
+    def _rows(self):
+        return {r['invoice']: r for r in zatca_sending.get_sending_status(company=COMPANY)['data']}
+
+    def test_each_row_says_what_came_of_it_and_why(self):
+        # What a site admin reads: cleared, reported, failed or waiting, and why, from ZATCA's latest answer on
+        # record, with its rule codes and never its text
+        now = now_datetime()
+        rejected = (
+            '{"validationResults": {"errorMessages": [{"code": "BR-KSA-17", "message": "Buyer Ahmad Street 5"},'
+            ' {"code": "BR-CO-13", "message": "totals"}], "warningMessages": []}}'
+        )
+        self._log('_ZS-LOG-1', '_ZS-SIAF-FAILED', '_ZS-FAILED', 400, rejected, now - datetime.timedelta(hours=2))
+        # the latest answer counts: ZATCA was busy, then refused the certificate
+        self._log('_ZS-LOG-2', '_ZS-SIAF-PENDING', '_ZS-PENDING', 503, '{}', now - datetime.timedelta(hours=3))
+        self._log('_ZS-LOG-3', '_ZS-SIAF-PENDING', '_ZS-PENDING', 401, '{}', now - datetime.timedelta(hours=1))
+        self._log('_ZS-LOG-4', '_ZS-SIAF-SENT', '_ZS-SENT', 200, '{}', now - datetime.timedelta(hours=2))
+        _invoice('_ZS-CLEARED', now - datetime.timedelta(hours=1))
+        _siaf('_ZS-SIAF-CLEARED', '_ZS-CLEARED', 'Accepted with warnings', docstatus=1, transaction='0100000')
+        warned = '{"validationResults": {"warningMessages": [{"code": "BR-KSA-08"}], "errorMessages": []}}'
+        self._log('_ZS-LOG-5', '_ZS-SIAF-CLEARED', '_ZS-CLEARED', 202, warned, now - datetime.timedelta(minutes=50))
+
+        rows = self._rows()
+        seen = {
+            name: (row['outcome'], row['reason_code'], row['rule_codes'], row['http_code'])
+            for name, row in rows.items()
+            if name.startswith('_ZS-')
+        }
+        self.assertEqual(
+            seen,
+            {
+                '_ZS-SENT': ('reported', '', [], 200),
+                '_ZS-CLEARED': ('cleared', 'warnings', ['BR-KSA-08'], 202),
+                '_ZS-FAILED': ('failed', 'rejected', ['BR-KSA-17', 'BR-CO-13'], 400),
+                '_ZS-PENDING': ('waiting', 'credentials_refused', [], 401),
+                '_ZS-NOSIAF': ('waiting', 'not_sent_yet', [], None),
+            },
+        )
+        self.assertEqual(rows['_ZS-FAILED']['reason'], 'ZATCA rejected the invoice; correct it and send it again')
+        self.assertNotIn('Ahmad', str(rows['_ZS-FAILED']))  # ZATCA's text (it can carry the buyer) stays out
+        self.assertEqual(rows['_ZS-SENT']['reason'], '')
+        for row in rows.values():
+            self.assertIn(row['reason_code'], zatca_sending.rules.REASON_CODES)
+
+    def test_the_reason_is_in_the_readers_language(self):
+        self._log('_ZS-LOG-6', '_ZS-SIAF-PENDING', '_ZS-PENDING', 0, '', now_datetime())
+        with mock.patch.object(zatca_sending, '_', side_effect=lambda text: f'«{text}»'):
+            row = self._rows()['_ZS-PENDING']
+        self.assertEqual(row['reason_code'], 'no_answer')
+        self.assertEqual(
+            row['reason'], '«ZATCA did not answer, or its answer could not be read; it will be tried again»'
+        )
 
 
 class TestReportingLimitAlert(_SendingTestCase):
@@ -1397,10 +1460,8 @@ class TestSendAllDue(_SendingTestCase):
         self.assertEqual((status['done'], status['sent'], status['retrying']), (True, len(self.due) - 1, 1))
 
 
-class TestRefusedCertificate(_SendingTestCase):
-    """ZR-468: ZATCA answering 401/403 (expired or revoked certificate, wrong secret) leaves the invoice pending under
-    its own Error Log title, and it is sent once the certificate is fixed. 400 stays a final rejection. The real
-    submit path runs; only ZATCA's HTTP call and the invoice's XML and settings are stood in for."""
+class _RealSubmitTestCase(_SendingTestCase):
+    """The real submit path runs; only ZATCA's HTTP call and the invoice's XML and settings are stood in for."""
 
     def setUp(self):
         super().setUp()
@@ -1432,10 +1493,15 @@ class TestRefusedCertificate(_SendingTestCase):
         )
         return mock.patch.object(siaf_module.api, 'report_invoice', return_value=(Ok(ok), code))
 
-    def _send(self, code):
+    def _send(self, code, invoice='_ZS-INV-1'):
         with self._zatca_answers(code), mock.patch.object(siaf_module.frappe, 'log_error') as log_error:
-            result = zatca_sending.send_now('_ZS-INV-1')
+            result = zatca_sending.send_now(invoice)
         return result, log_error
+
+
+class TestRefusedCertificate(_RealSubmitTestCase):
+    """ZR-468: ZATCA answering 401/403 (expired or revoked certificate, wrong secret) leaves the invoice pending under
+    its own Error Log title, and it is sent once the certificate is fixed. 400 stays a final rejection."""
 
     def test_a_refused_certificate_leaves_the_invoice_pending(self):
         for code in (401, 403):
@@ -1479,3 +1545,114 @@ class TestRefusedCertificate(_SendingTestCase):
         self.assertEqual(frappe.db.get_value(SIAF, '_ZS-SIAF-1', ['integration_status', 'docstatus']), ('Rejected', 1))
         self.assertEqual(result['outcome'], 'failed')
         log_error.assert_not_called()
+
+
+class TestRefusedCertificateBackOff(_RealSubmitTestCase):
+    """ZR-963: a refused certificate or secret used to be tried again for every pending invoice in every hourly run
+    (two log rows each, forever). Now a run tries one invoice of that sender and leaves the rest, and the next try
+    waits longer after each refusal in a row; «send now» is never held back, and an accepted send ends the wait."""
+
+    SENDER = f'company:{COMPANY}'
+    SIAFS = ('_ZS-SIAF-1', '_ZS-SIAF-2')
+
+    def setUp(self):
+        super().setUp()
+        _invoice('_ZS-INV-2', now_datetime())
+        _siaf('_ZS-SIAF-2', '_ZS-INV-2', 'Ready For Batch')
+
+    def _run(self, code, at):
+        from ksa_compliance import background_jobs
+
+        with (
+            self._zatca_answers(code),
+            mock.patch.object(siaf_module.frappe, 'log_error') as log_error,
+            mock.patch.object(zatca_sending, 'now_datetime', return_value=at),
+        ):
+            background_jobs.sync_e_invoices()
+        return log_error
+
+    def _tries(self):
+        """How many times ZATCA was asked about this test's invoices (one integration log row per answer)."""
+        return frappe.db.count('ZATCA Integration Log', {'invoice_additional_fields_reference': ['in', self.SIAFS]})
+
+    def _statuses(self):
+        return sorted(frappe.db.get_value(SIAF, name, 'integration_status') for name in self.SIAFS)
+
+    def test_a_run_tries_one_invoice_and_waits_longer_after_each_refusal(self):
+        now = now_datetime()
+        log_error = self._run(401, now)
+        self.assertEqual(self._tries(), 1)
+        log_error.assert_called_once()  # one Error Log for the sender, not one per invoice
+        self.assertEqual(self._statuses(), ['Ready For Batch', 'Resend'])
+        self.assertEqual(zatca_sending.sender_backoff(self.SENDER)['refusals'], 1)
+
+        self._run(401, now + datetime.timedelta(minutes=30))  # inside the first hour: nothing is sent
+        self.assertEqual(self._tries(), 1)
+        second = now + datetime.timedelta(minutes=58)  # the next hourly run, a little early: one try
+        self._run(401, second)
+        self.assertEqual(self._tries(), 2)
+        self.assertEqual(zatca_sending.sender_backoff(self.SENDER)['refusals'], 2)
+
+        self._run(401, second + datetime.timedelta(hours=1))  # the wait is 2 hours now
+        self.assertEqual(self._tries(), 2)
+        self._run(401, second + datetime.timedelta(hours=2))
+        self.assertEqual(self._tries(), 3)
+        self.assertEqual(zatca_sending.sender_backoff(self.SENDER)['refusals'], 3)
+        self.assertEqual(self._statuses(), ['Ready For Batch', 'Resend'])  # nothing lost, nothing final
+
+    def test_send_now_is_never_held_back_and_an_accepted_send_ends_the_wait(self):
+        self._run(401, now_datetime())
+        result, _log_error = self._send(401, '_ZS-INV-2')  # the admin tries: ZATCA is asked
+        self.assertEqual(self._tries(), 2)
+        self.assertEqual((result['reason_code'], result['http_code']), ('credentials_refused', 401))
+        self.assertEqual(zatca_sending.sender_backoff(self.SENDER)['refusals'], 2)
+
+        result, _log_error = self._send(200, '_ZS-INV-2')  # the certificate is fixed
+        self.assertTrue(result['sent'])
+        self.assertEqual((result['reason_code'], result['http_code']), ('', 200))
+        self.assertIsNone(zatca_sending.sender_backoff(self.SENDER))
+        self._run(200, now_datetime())  # the next run sends the rest at once
+        self.assertEqual(self._statuses(), ['Accepted', 'Accepted'])
+
+    def test_a_passing_trouble_does_not_hold_the_sender_back(self):
+        self._run(503, now_datetime())
+        self.assertEqual(self._tries(), 2)  # both tried, as before: ZATCA's own trouble is not the sender's
+        self.assertIsNone(zatca_sending.sender_backoff(self.SENDER))
+
+
+class TestIntegrationDetailsReport(_SendingTestCase):
+    """The desk report «Zatca Integration Details»: a chosen status used to list that status's invoices of every
+    company and date («... AND (all) OR (one status)»), and the to date ran a day over."""
+
+    def setUp(self):
+        super().setUp()
+        self.day = now_datetime().replace(hour=10, minute=0, second=0, microsecond=0) - datetime.timedelta(days=3)
+        _invoice('_ZS-RPT-IN', self.day)
+        _siaf('_ZS-SIAF-RPT-IN', '_ZS-RPT-IN', 'Rejected', docstatus=1)
+        _invoice('_ZS-RPT-OTHER', self.day, company='_ZS Company B')
+        _siaf('_ZS-SIAF-RPT-OTHER', '_ZS-RPT-OTHER', 'Rejected', docstatus=1)
+        _invoice('_ZS-RPT-NEXT-DAY', self.day + datetime.timedelta(days=1))
+        _siaf('_ZS-SIAF-RPT-NEXT-DAY', '_ZS-RPT-NEXT-DAY', 'Rejected', docstatus=1)
+        _invoice('_ZS-RPT-OLD-GEN', self.day)
+        _siaf('_ZS-SIAF-RPT-OLD-GEN', '_ZS-RPT-OLD-GEN', 'Rejected', docstatus=1, latest=0)
+        _siaf('_ZS-SIAF-RPT-NEW-GEN', '_ZS-RPT-OLD-GEN', 'Accepted', docstatus=1)
+
+    def _listed(self, status):
+        from ksa_compliance.ksa_compliance.report.zatca_integration_details import zatca_integration_details as report
+
+        day = str(self.day.date())
+        filters = {
+            'from_date_filter': day,
+            'to_date_filter': day,
+            'company_filter': COMPANY,
+            'integration_status_filter': status,
+        }
+        _columns, data, *_rest = report.execute(filters)
+        return sorted(row['invoice_id'] for row in data if row['invoice_id'].startswith('_ZS-RPT-'))
+
+    def test_a_chosen_status_stays_in_the_company_the_dates_and_the_latest_record(self):
+        self.assertEqual(self._listed('Rejected'), ['_ZS-RPT-IN'])
+        self.assertEqual(self._listed('Accepted'), ['_ZS-RPT-OLD-GEN'])
+
+    def test_all_lists_the_company_and_dates_only(self):
+        self.assertEqual(self._listed('All'), ['_ZS-RPT-IN', '_ZS-RPT-OLD-GEN'])
