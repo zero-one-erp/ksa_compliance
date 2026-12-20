@@ -509,6 +509,9 @@ class TestArabic(unittest.TestCase):
         missing = [m for m in messages if not arabic.get(m) or arabic[m] == m]
         self.assertEqual(missing, [])
 
+    # Generic ERPNext labels the ZATCA reports use; never translated here (see the report label test)
+    FROM_ERPNEXT = frozenset({'Grand Total', 'Net Amount', 'From Date', 'To Date'})
+
     def _report_files(self):
         folder = os.path.join(self.HERE, 'ksa_compliance', 'report')
         for name in sorted(os.listdir(folder)):
@@ -539,8 +542,19 @@ class TestArabic(unittest.TestCase):
             texts.update(d['label'] for d in report.get('filters', []) + report.get('columns', []) if d.get('label'))
         self.assertEqual(bare, [])
         self.assertIn('ZATCA Integration Status', texts)  # the details report's column, read through _()
-        missing = sorted(t for t in texts if not arabic.get(t) or arabic[t] == t)
+        # ERPNext's own generic labels take their Arabic from ERPNext or zerone_translation's catalogue: ksa loads
+        # after erpnext, so a row here would change every such label on the desk, against the locked glossary
+        self.assertEqual(sorted(t for t in self.FROM_ERPNEXT if t in arabic), [])
+        missing = sorted(t for t in texts - self.FROM_ERPNEXT if not arabic.get(t) or arabic[t] == t)
         self.assertEqual(missing, [])
+
+    def test_report_totals_follow_the_glossary(self):
+        # zerone_translation glossary/registry-ar.csv (locked): Net Total «الإجمالي الصافي», Grand Total «الإجمالي
+        # الكلي» with no «شامل الضريبة» added
+        arabic = self._arabic()
+        self.assertEqual(arabic['Net Total Amount'], 'الإجمالي الصافي')
+        self.assertEqual(arabic['Grand Total Amount'], 'الإجمالي الكلي')
+        self.assertFalse([en for en, ar in arabic.items() if 'شامل الضريبة' in ar and 'Total' in en])
 
     def test_every_new_field_has_arabic(self):
         arabic = self._arabic()

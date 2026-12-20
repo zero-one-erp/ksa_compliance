@@ -1631,8 +1631,19 @@ class TestRefusedCertificateBackOff(_RealSubmitTestCase):
         self.assertEqual(b2b, 2)  # tried in both runs
         self.assertEqual(self._tries(), 1)  # the simplified ones: one try, then the wait
 
+    def _save_unit(self, **values):
+        """A real save of the unit (its validate and on_update doc_events run), as a renewal or a corrected secret
+        is saved; its company and address are this test's stand-ins, so links and mandatory fields are not checked."""
+        settings = frappe.get_doc('ZATCA Business Settings', '_ZS-UNIT')
+        settings.update(values)
+        settings.flags.ignore_mandatory = settings.flags.ignore_links = True
+        settings.save(ignore_permissions=True)
+
+    def _hold(self, sender):
+        frappe.cache.set_value(zatca_sending._backoff_key(sender), {'refusals': 2, 'until': '2999-01-01T00:00:00'})
+
     def test_new_credentials_end_the_wait_and_the_next_run_sends_at_once(self):
-        # review B1: a renewed certificate or a corrected secret (ZATCA Business Settings saved) ends the wait
+        # review B1: a renewed certificate (ZATCA Business Settings saved with a new token) ends the wait
         _business_settings('_ZS-UNIT', COMPANY)
         sender = 'unit:_ZS-UNIT'
         # a record with no stored unit is its company's default unit's, as for_invoice chooses (review N4)
@@ -1642,29 +1653,41 @@ class TestRefusedCertificateBackOff(_RealSubmitTestCase):
         self._run(401, now)
         self.assertEqual(zatca_sending.sender_backoff(sender)['refusals'], 1)
 
-        settings = frappe.get_doc('ZATCA Business Settings', '_ZS-UNIT')
-        settings._doc_before_save = frappe.get_doc('ZATCA Business Settings', '_ZS-UNIT')
-        zatca_sending.clear_backoff_on_new_credentials(settings)  # a save that changed no credential
+        self._save_unit(seller_name='Another name')  # a save that brings no credential
         self.assertEqual(zatca_sending.sender_backoff(sender)['refusals'], 1)
 
-        settings.production_security_token = 'renewed-token'
-        hooked = frappe.get_hooks('doc_events')['ZATCA Business Settings']['on_update']
-        self.assertIn('ksa_compliance.zatca_sending.clear_backoff_on_new_credentials', hooked)
-        zatca_sending.clear_backoff_on_new_credentials(settings)  # the hook, as on_update runs it
+        self._save_unit(production_security_token='renewed-token')
         self.assertIsNone(zatca_sending.sender_backoff(sender))
-
         self._run(200, now + datetime.timedelta(minutes=5))  # still inside the old wait: sent at once
         self.assertEqual(self._statuses(), ['Accepted', 'Accepted'])
 
+    def test_a_corrected_secret_of_the_same_length_ends_the_wait(self):
+        # review r2 R2: Frappe masks a Password field ('*' of its length) before on_update, so a corrected secret of
+        # the same length looked unchanged there; validate flags it while it is still plain text
+        _business_settings('_ZS-UNIT', COMPANY)
+        sender = 'unit:_ZS-UNIT'
+        self._save_unit(production_secret='old-secret-1')
+        self._hold(sender)
+
+        self._save_unit()  # loaded and saved again: the secret is the mask, nothing new
+        self.assertEqual(zatca_sending.sender_backoff(sender)['refusals'], 2)
+
+        self._save_unit(production_secret='new-secret-2')  # the same length, only the secret
+        self.assertIsNone(zatca_sending.sender_backoff(sender))
+        hooks = frappe.get_hooks('doc_events')['ZATCA Business Settings']
+        self.assertIn('ksa_compliance.zatca_sending.flag_new_credentials', hooks['validate'])
+        self.assertIn('ksa_compliance.zatca_sending.clear_backoff_on_new_credentials', hooks['on_update'])
+
     def test_a_device_gets_its_own_key_and_its_renewal_ends_its_wait(self):
-        egs = frappe._dict(doctype='ZATCA EGS', name='_ZS-EGS', unit_common_name='_ZS-DEVICE')
-        egs.meta = frappe.get_meta('ZATCA EGS')
-        egs.is_new = lambda: True  # a new device's credentials
-        frappe.cache.set_value(zatca_sending._backoff_key('egs:_ZS-DEVICE'), {'refusals': 3, 'until': '2999-01-01'})
+        egs = frappe.new_doc('ZATCA EGS')
+        egs.unit_common_name = '_ZS-DEVICE'
+        self._hold('egs:_ZS-DEVICE')
+        zatca_sending.flag_new_credentials(egs)  # a new device's credentials, as its validate sees them
         zatca_sending.clear_backoff_on_new_credentials(egs)
         self.assertIsNone(zatca_sending.sender_backoff('egs:_ZS-DEVICE'))
-        hooked = frappe.get_hooks('doc_events')['ZATCA EGS']['on_update']
-        self.assertIn('ksa_compliance.zatca_sending.clear_backoff_on_new_credentials', hooked)
+        hooks = frappe.get_hooks('doc_events')['ZATCA EGS']
+        self.assertIn('ksa_compliance.zatca_sending.flag_new_credentials', hooks['validate'])
+        self.assertIn('ksa_compliance.zatca_sending.clear_backoff_on_new_credentials', hooks['on_update'])
 
     def test_the_e_invoicing_sync_button_is_never_held(self):
         # review B2: the manual run a person starts sends like «send now»

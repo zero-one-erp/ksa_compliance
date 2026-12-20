@@ -211,31 +211,54 @@ BACKOFF_CACHE_SECONDS = 48 * 3600  # well above the longest wait (24 hours); a r
 CREDENTIAL_FIELDS = ('security_token', 'secret', 'production_security_token', 'production_secret')
 
 
-def sender_of(row) -> str:
+def sender_of(row, resolver: Optional['ModeResolver'] = None) -> str:
     """Whose certificate and secret send this record, the key of the back-off: a device's (an invoice it computed),
     else the unit that signs it, as ZATCABusinessSettings.for_invoice chooses: the unit stored on it while that unit
     is Active, else its company's default unit. 'company:<company>' only when the company has no unit to name (the
-    send then fails before ZATCA is asked, so that key never holds anything)."""
-    from ksa_compliance.zatca_unit import default_unit, is_active_unit
-
+    send then fails before ZATCA is asked, so that key never holds anything). A run passes its `resolver`, which
+    reads each invoice's company, each stored unit and each company's default unit once per run."""
+    resolver = resolver or ModeResolver()
     if row.get('precomputed_invoice'):
         device = frappe.db.get_value('ZATCA Precomputed Invoice', row.get('precomputed_invoice'), 'device_id')
         return f'egs:{device}'
-    company = frappe.db.get_value(row.get('invoice_doctype'), row.get('sales_invoice'), 'company')
-    stored = row.get('business_settings')
-    if stored and is_active_unit(stored, company):
+    stored = resolver.unit(row)  # the stored unit while it is an Active unit of the row's company
+    if stored:
         return f'unit:{stored}'
-    unit = default_unit(company, strict=False) if company else None
+    company = resolver.company(row)
+    unit = resolver.default_unit(company) if company else None
     return f'unit:{unit}' if unit else f'company:{company}'
 
 
-def clear_backoff_on_new_credentials(doc, method=None) -> None:
-    """doc_events on_update of ZATCA Business Settings and ZATCA EGS: when its certificate or secret changed (an
-    onboarding, a production CSID, a renewal, a corrected secret), the sender's wait ends, so the next run sends its
-    pending invoices at once instead of after up to 24 hours. Never raises: the save is not the back-off's business."""
+def flag_new_credentials(doc, method=None) -> None:
+    """doc_events validate of ZATCA Business Settings and ZATCA EGS: marks a save that brings new credentials, for
+    clear_backoff_on_new_credentials after it. It must run here: Frappe replaces a Password field with '*' of the same
+    length (_save_passwords) after validate, so by on_update a corrected secret of the same length looks unchanged. A
+    Password field holding real text (not the '*' mask a loaded document carries) is a new secret; a token is new
+    when it changed; a new document is new. Never raises."""
     try:
-        fields = [f for f in CREDENTIAL_FIELDS if doc.meta.has_field(f)]
-        if not doc.is_new() and not any(doc.has_value_changed(f) for f in fields):
+        new = doc.is_new()
+        for field in CREDENTIAL_FIELDS:
+            df = doc.meta.get_field(field)
+            if not df:
+                continue
+            value = doc.get(field)
+            if df.fieldtype == 'Password':
+                new = new or bool(value and not doc.is_dummy_password(value))
+            else:
+                new = new or doc.has_value_changed(field)
+        if new:
+            doc.flags.zatca_new_credentials = True
+    except Exception:
+        logger.error(f'Could not tell whether {doc.doctype} {doc.name} brings new credentials', exc_info=True)
+
+
+def clear_backoff_on_new_credentials(doc, method=None) -> None:
+    """doc_events on_update of ZATCA Business Settings and ZATCA EGS: when the save brought new credentials (an
+    onboarding, a production CSID, a renewal, a corrected secret; flag_new_credentials), the sender's wait ends, so the
+    next run sends its pending invoices at once instead of after up to 24 hours. Never raises: the save is not the
+    back-off's business."""
+    try:
+        if not doc.flags.get('zatca_new_credentials'):
             return
         if doc.doctype == 'ZATCA EGS':
             senders = [f'egs:{doc.get("unit_common_name")}']
@@ -245,6 +268,7 @@ def clear_backoff_on_new_credentials(doc, method=None) -> None:
             if sender_backoff(sender) is not None:
                 frappe.cache.delete_value(_backoff_key(sender))
                 logger.info(f'New ZATCA credentials for {sender}; its back-off ends')
+        doc.flags.zatca_new_credentials = False  # this save's; a later save of the same object decides afresh
     except Exception:
         logger.error(f'Could not end the ZATCA back-off of {doc.doctype} {doc.name}', exc_info=True)
 
@@ -1088,6 +1112,7 @@ class ModeResolver:
         self._unit_modes: dict[str, str] = {}
         self._active_units: dict[tuple[str, str], bool] = {}
         self._devices: dict[str, str] = {}
+        self._default_units: dict[str, Optional[str]] = {}
 
     def _invoice(self, row) -> frappe._dict:
         key = (row.invoice_doctype, row.sales_invoice)
@@ -1111,6 +1136,15 @@ class ModeResolver:
                 frappe.db.exists(SETTINGS, {'name': stored, 'company': company, 'status': 'Active'})
             )
         return stored if self._active_units[(stored, company)] else None
+
+    def default_unit(self, company: str) -> Optional[str]:
+        """The company's default unit (zatca_unit.default_unit, not strict: None when there is none or two), once per
+        run."""
+        from ksa_compliance.zatca_unit import default_unit
+
+        if company not in self._default_units:
+            self._default_units[company] = default_unit(company, strict=False)
+        return self._default_units[company]
 
     def paused(self, row) -> bool:
         """Whether the row's unit (else its company) has paused its automatic sending. Read afresh for each row, not

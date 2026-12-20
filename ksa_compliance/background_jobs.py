@@ -103,7 +103,7 @@ def sync_e_invoices(
                 # (ZR-963): its first invoice in a run is the one try, the rest wait (send_pending records each answer).
                 # Never a standard (B2B) invoice, which the buyer needs cleared, and never in a run a person started.
                 may_wait = not ignore_backoff and not is_standard_transaction(doc.get('invoice_type_transaction'))
-                sender = sender_of(doc) if may_wait else None
+                sender = sender_of(doc, resolver) if may_wait else None
                 if sender and held_back(sender):
                     if sender not in waiting:
                         waiting.add(sender)

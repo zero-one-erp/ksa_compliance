@@ -511,13 +511,9 @@ ZATCA rejected the invoice; correct it and send it again,رفضت زاتكا ا�
 ZATCA had switched clearance off; the invoice was not cleared,كانت زاتكا قد أوقفت الاعتماد؛ لم تُعتمد الفاتورة
 ZATCA did not take the invoice,لم تقبل زاتكا الفاتورة
 "Not sent: a problem on this side stopped it before ZATCA was asked (the ZATCA settings, the certificate or the invoice data); see the Error Log",لم تُرسل: أوقفتها مشكلة من جهتنا قبل سؤال زاتكا (إعدادات زاتكا أو الشهادة أو بيانات الفاتورة)؛ راجع سجل الأخطاء
-Net Amount,المبلغ قبل الضريبة
 ZATCA Integration Status,حالة التكامل مع زاتكا
-Grand Total,الإجمالي شامل الضريبة
 Number of records,عدد السجلات
 Total Number of invoices,عدد الفواتير
-Net Total Amount,إجمالي المبلغ قبل الضريبة
+Net Total Amount,الإجمالي الصافي
 VAT Total Amount,إجمالي ضريبة القيمة المضافة
-Grand Total Amount,الإجمالي الكلي شامل الضريبة
-From Date,من تاريخ
-To Date,إلى تاريخ
+Grand Total Amount,الإجمالي الكلي
