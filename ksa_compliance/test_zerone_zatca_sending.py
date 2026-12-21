@@ -50,8 +50,10 @@ def _prepayment(name, posted_at: datetime.datetime, customer=CUSTOMER, company=C
     doc.db_insert()
 
 
-def _siaf(name, invoice, status, docstatus=0, transaction='0200000', latest=1, doctype='Sales Invoice'):
+def _siaf(name, invoice, status, docstatus=0, transaction='0200000', latest=1, doctype='Sales Invoice', created=None):
     doc = frappe.new_doc(SIAF)
+    if created:
+        doc.creation = doc.modified = created
     doc.name, doc.sales_invoice, doc.invoice_doctype = name, invoice, doctype
     doc.integration_status, doc.docstatus, doc.is_latest, doc.invoice_type_transaction = (
         status,
@@ -818,6 +820,20 @@ class TestStatusList(_SendingTestCase):
             row['reason'], '«ZATCA did not answer, or its answer could not be read; it will be tried again»'
         )
 
+    def test_one_invoices_reason_is_the_lists(self):
+        # zatcareason A: the invoice screen's banner (zerone_business) says the same as the sending list's row
+        now = now_datetime()
+        rejected = '{"validationResults": {"errorMessages": [{"code": "BR-KSA-17", "message": "Buyer Ahmad"}]}}'
+        self._log('_ZS-LOG-7', '_ZS-SIAF-FAILED', '_ZS-FAILED', 400, rejected, now - datetime.timedelta(hours=2))
+        self._log('_ZS-LOG-8', '_ZS-SIAF-PENDING', '_ZS-PENDING', 429, '{}', now - datetime.timedelta(hours=1))
+        rows = self._rows()
+        for name in ('_ZS-SENT', '_ZS-PENDING', '_ZS-FAILED'):
+            one = zatca_sending.invoice_reason('Sales Invoice', name)
+            self.assertEqual(one, {key: rows[name][key] for key in one}, name)
+        self.assertEqual(zatca_sending.invoice_reason('Sales Invoice', '_ZS-PENDING')['reason_code'], 'authority_busy')
+        self.assertNotIn('Ahmad', str(zatca_sending.invoice_reason('Sales Invoice', '_ZS-FAILED')))
+        self.assertEqual(zatca_sending.invoice_reason('Sales Invoice', '_ZS-NOSIAF')['reason'], '')  # no record
+
 
 class TestReportingLimitAlert(_SendingTestCase):
     def test_alerts_once_per_invoice_past_the_threshold(self):
@@ -896,6 +912,172 @@ class TestReportingLimitAlert(_SendingTestCase):
         self.assertEqual(frappe.db.get_value(SIAF, '_ZS-SIAF-OLD-B', 'deadline_alert_sent'), 1)
 
 
+class TestUnclearedTaxInvoiceAlert(_SendingTestCase):
+    """Owner D-20261124-1010 «z3 A»: the accounts users are alerted when a standard (B2B) tax invoice is still not
+    cleared an hour after its issue: once per invoice, through the 24 hour alert's notification path."""
+
+    def _answer(self, name, siaf, invoice, code, message, at):
+        doc = frappe.new_doc('ZATCA Integration Log')
+        doc.name, doc.invoice_doctype, doc.invoice_reference = name, 'Sales Invoice', invoice
+        doc.invoice_additional_fields_reference, doc.zatca_http_status_code = siaf, code
+        doc.zatca_message, doc.status = message, zatca_sending.rules.integration_status_for(code)
+        doc.creation = doc.modified = at
+        doc.db_insert()
+
+    def _b2b(self, name, issued, status='Resend', created=None, docstatus=0, **kwargs):
+        """A tax invoice issued at `issued` and its record, made at `created` (by default at the issue, as on
+        submit)."""
+        _invoice(name, issued)
+        docstatus = 1 if status in zatca_sending.rules.FAILED_STATUSES else docstatus
+        _siaf(f'{name}-SIAF', name, status, docstatus=docstatus, transaction='0100000', created=created or issued,
+              **kwargs)
+
+    def _alerts(self):
+        with (
+            mock.patch.object(zatca_sending, 'alert_recipients', return_value=['Administrator']),
+            mock.patch('frappe.desk.doctype.notification_log.notification_log.make_notification_logs') as notify,
+        ):
+            zatca_sending.alert_uncleared_standard()
+        sent = [c.args[0] for c in notify.call_args_list]
+        return {log.document_name: log for log in sent if log.document_name[:3] == '_ZS'}
+
+    def _flag(self, siaf):
+        return frappe.db.get_value(SIAF, siaf, 'deadline_alert_sent')
+
+    def test_a_tax_invoice_not_cleared_an_hour_after_issue_is_alerted_once_with_its_reason(self):
+        now = now_datetime()
+        self._b2b('_ZS-B2B-WAIT', now - datetime.timedelta(hours=2))
+        self._answer('_ZS-LOG-WAIT', '_ZS-B2B-WAIT-SIAF', '_ZS-B2B-WAIT', 503, '<Invoice>secret xml</Invoice>', now)
+        self._b2b('_ZS-B2B-REJ', now - datetime.timedelta(hours=3), 'Rejected')
+        self._b2b('_ZS-B2B-SOON', now - datetime.timedelta(minutes=40))  # not an hour yet
+        self._b2b('_ZS-B2B-OK', now - datetime.timedelta(hours=2), 'Accepted', docstatus=1)  # cleared
+        _invoice('_ZS-B2C', now - datetime.timedelta(hours=2))  # simplified: the 24 hour alert's, not this one's
+        _siaf('_ZS-SIAF-B2C', '_ZS-B2C', 'Ready For Batch', created=now - datetime.timedelta(hours=2))
+        _siaf('_ZS-SIAF-OLD', '_ZS-B2B-REJ', 'Rejected', docstatus=1, transaction='0100000', latest=0,
+              created=now - datetime.timedelta(hours=3))  # an older generation, corrected since
+
+        alerts = self._alerts()
+        self.assertEqual(sorted(alerts), ['_ZS-B2B-REJ', '_ZS-B2B-WAIT'])
+        waiting = alerts['_ZS-B2B-WAIT']
+        self.assertIn(zatca_sending.reason_words('authority_error'), waiting.subject)
+        self.assertNotIn('xml', waiting.subject.lower())  # ZATCA's answer never goes into an alert
+        self.assertEqual((waiting.type, waiting.document_type), ('Alert', 'Sales Invoice'))
+        self.assertIn(f'{now - datetime.timedelta(hours=2):%d-%m-%Y %H:%M}', waiting.subject)  # Western digits
+        self.assertIn(zatca_sending.reason_words('rejected'), alerts['_ZS-B2B-REJ'].subject)
+        flags = [self._flag(s) for s in ('_ZS-B2B-WAIT-SIAF', '_ZS-B2B-REJ-SIAF', '_ZS-B2B-SOON-SIAF', '_ZS-SIAF-B2C')]
+        self.assertEqual(flags, [1, 1, 0, 0])
+
+        self.assertEqual(self._alerts(), {})  # once per invoice
+
+    def test_the_hour_counts_from_the_record_too(self):
+        # review of #30, B1: a record made just now is never «an hour old», whatever the invoice's posting time says
+        now = now_datetime()
+        just_made = now - datetime.timedelta(minutes=5)
+        self._b2b('_ZS-B2B-BACK', now - datetime.timedelta(days=2), created=just_made)  # backdated, submitted now
+        # Fix Rejection: the corrected record is new; the refused one stays behind it
+        self._b2b('_ZS-B2B-FIX', now - datetime.timedelta(hours=3), created=just_made)
+        _siaf('_ZS-SIAF-FIX-OLD', '_ZS-B2B-FIX', 'Rejected', docstatus=1, transaction='0100000', latest=0,
+              created=now - datetime.timedelta(hours=3))
+        # a prepayment is issued at its day's midnight
+        yesterday = now - datetime.timedelta(days=1)
+        _prepayment('_ZS-PE-NEW', yesterday)
+        _siaf('_ZS-PE-NEW-SIAF', '_ZS-PE-NEW', 'Resend', transaction='0100000', doctype='Payment Entry',
+              created=just_made)
+        _prepayment('_ZS-PE-OLD', yesterday)
+        _siaf('_ZS-PE-OLD-SIAF', '_ZS-PE-OLD', 'Resend', transaction='0100000', doctype='Payment Entry',
+              created=now - datetime.timedelta(hours=2))
+
+        self.assertEqual(sorted(self._alerts()), ['_ZS-PE-OLD'])
+
+    def test_one_posted_long_ago_is_still_alerted_and_an_old_record_is_not(self):
+        # review of #30, B1: the 7-day floor is on the record's creation
+        now = now_datetime()
+        self._b2b('_ZS-B2B-8D', now - datetime.timedelta(days=8), created=now - datetime.timedelta(hours=2))
+        self._b2b('_ZS-B2B-OLD', now - datetime.timedelta(days=8))  # its record is 8 days old too: never alerted
+        self.assertEqual(sorted(self._alerts()), ['_ZS-B2B-8D'])
+        self.assertTrue(frappe.db.has_index(f'tab{SIAF}', 'creation'))  # the window is on an indexed column
+
+    def test_a_zatca_outage_gives_the_company_one_alert_for_them_all(self):
+        now = now_datetime()
+        for n in range(4):
+            self._b2b(f'_ZS-B2B-{n}', now - datetime.timedelta(hours=2 + n))
+
+        alerts = self._alerts()
+        self.assertEqual(list(alerts), ['_ZS-B2B-3'])  # one alert, on the oldest
+        self.assertIn(': 4;', alerts['_ZS-B2B-3'].subject)  # how many, in the one alert
+        self.assertEqual([self._flag(f'_ZS-B2B-{n}-SIAF') for n in range(4)], [1, 1, 1, 1])
+        self.assertEqual(self._alerts(), {})
+
+    def test_a_failing_alert_leaves_only_its_own_invoice_for_the_next_run(self):
+        # review of #30, N2: an alert already made is flagged, even when the next one fails
+        now = now_datetime()
+        self._b2b('_ZS-B2B-A', now - datetime.timedelta(hours=3))
+        self._b2b('_ZS-B2B-B', now - datetime.timedelta(hours=2))
+
+        def notify(row, users, answer):
+            if row.invoice == '_ZS-B2B-B':
+                raise RuntimeError('notification log full')
+
+        with (
+            mock.patch.object(zatca_sending, 'alert_recipients', return_value=['Administrator']),
+            mock.patch.object(zatca_sending, '_notify_uncleared', side_effect=notify) as notified,
+        ):
+            zatca_sending.alert_uncleared_standard()
+        tried = [c.args[0].invoice for c in notified.call_args_list if c.args[0].invoice.startswith('_ZS')]
+        self.assertEqual(tried, ['_ZS-B2B-A', '_ZS-B2B-B'])
+        self.assertEqual([self._flag('_ZS-B2B-A-SIAF'), self._flag('_ZS-B2B-B-SIAF')], [1, 0])
+        self.assertEqual(list(self._alerts()), ['_ZS-B2B-B'])
+
+    def test_only_the_http_code_of_zatcas_answer_is_read(self):
+        # review of #30, N5: the alert never loads ZATCA's text
+        now = now_datetime()
+        self._b2b('_ZS-B2B-A', now - datetime.timedelta(hours=2))
+        with mock.patch.object(zatca_sending, '_latest_answers', wraps=zatca_sending._latest_answers) as read:
+            self._alerts()
+        self.assertEqual(read.call_args.kwargs, {'with_message': False})
+
+    def test_the_24_hour_alert_still_leaves_tax_invoices_out_and_both_run_on_their_own(self):
+        now = now_datetime()
+        self._b2b('_ZS-B2B-21H', now - datetime.timedelta(hours=21))
+        with (
+            mock.patch.object(zatca_sending, 'alert_recipients', return_value=['Administrator']),
+            mock.patch('frappe.desk.doctype.notification_log.notification_log.make_notification_logs') as notify,
+        ):
+            zatca_sending.alert_near_reporting_limit()
+        self.assertFalse([c for c in notify.call_args_list if c.args[0].document_name[:3] == '_ZS'])
+        self.assertEqual(list(self._alerts()), ['_ZS-B2B-21H'])
+        cron = frappe.get_hooks('scheduler_events')['cron']
+        self.assertIn('ksa_compliance.zatca_sending.alert_uncleared_standard', cron['*/10 * * * *'])
+
+
+class TestRecordCreationIndex(ZeroneSiteTestCase):
+    # review of PR 30 (APPROVE at af53db0a, a permanent addition): the alert's 7-day window reads the record's creation,
+    # so the app itself makes sure that column has an index, not only Frappe v16's patch.
+    def test_the_patch_is_registered_and_leaves_the_index_in_place(self):
+        from ksa_compliance.patches import _2026_12_20_index_siaf_creation as patch
+
+        patches = frappe.get_pymodule_path('ksa_compliance', 'patches.txt')
+        with open(patches, encoding='utf-8') as handle:
+            self.assertIn('ksa_compliance.patches._2026_12_20_index_siaf_creation', handle.read().split())
+        with mock.patch.object(frappe.db, 'add_index', wraps=frappe.db.add_index) as add:
+            patch.execute()
+            patch.execute()  # runs again harmlessly
+        add.assert_not_called()  # the site already has it (Frappe v16), so nothing is altered
+        self.assertTrue(frappe.db.get_column_index(f'tab{SIAF}', 'creation', unique=False))
+
+    def test_a_site_without_the_index_gets_frappes_own_one(self):
+        from ksa_compliance.patches import _2026_12_20_index_siaf_creation as patch
+
+        # No DDL here: an ALTER TABLE would end the test's savepoint. The lookups say «no index»; the add is watched.
+        with (
+            mock.patch.object(frappe.db, 'get_column_index', return_value=None),
+            mock.patch.object(frappe.db, 'has_index', return_value=()),
+            mock.patch.object(frappe.db, 'add_index') as add,
+        ):
+            patch.execute()
+        add.assert_called_once_with(SIAF, ['creation'], index_name='creation')
+
+
 class TestRealCompanyAndRecipientFilters(_SendingTestCase):
     """The company filter and the alert's recipients with real settings, users, roles and user permissions."""
 
@@ -965,6 +1147,31 @@ class TestRealCompanyAndRecipientFilters(_SendingTestCase):
         for doctype in zatca_sending.INVOICE_DOCTYPES:
             recipients = [u for u in zatca_sending.alert_recipients(self.A, doctype) if u.startswith('_zs')]
             self.assertEqual(recipients, sorted([users[doctype], '_zs-system@example.com']), doctype)
+
+    def test_the_not_cleared_alert_goes_to_the_accounts_users(self):
+        # review of #30, N3 (owner «z3 A»: «the accounts users»): Accounts User or Accounts Manager of the company;
+        # a System Manager by that role alone is not told. The 24 hour alert's recipients stay as they were.
+        user = self._user('_zs-acc-user@example.com', roles=('Accounts User',))
+        manager = self._user('_zs-acc-manager@example.com', roles=('Accounts Manager',))
+        self._user('_zs-acc-elsewhere@example.com', ('_ZS Company D', ''), roles=('Accounts User',))
+        self._user('_zs-sysman@example.com', roles=('System Manager',))
+        recipients = []
+        row = frappe._dict(
+            siaf='_ZS-NONE', invoice='_ZS-INV', invoice_doctype='Sales Invoice', company=self.A,
+            integration_status='Resend', last_attempt=None, issued_at=now_datetime(),
+        )
+        def notify(_row, users, _answer):
+            recipients.extend(users)
+
+        with (
+            mock.patch.object(zatca_sending, 'find_uncleared_standard', return_value=[row]),
+            mock.patch.object(zatca_sending, '_notify_uncleared', side_effect=notify),
+            mock.patch.object(zatca_sending.openings, 'is_held', return_value=False),
+        ):
+            zatca_sending.alert_uncleared_standard()
+        self.assertEqual([u for u in recipients if u.startswith('_zs')], sorted([user, manager]))
+        day_alert = [u for u in zatca_sending.alert_recipients(self.A, 'Sales Invoice') if u.startswith('_zs')]
+        self.assertEqual(day_alert, sorted([manager, '_zs-sysman@example.com']))
 
     def test_a_prepayment_alert_goes_to_who_may_read_prepayments(self):
         pe_user = self._user('_zs-pe@example.com', (self.A, 'Payment Entry'), (self.B, 'Sales Invoice'))
@@ -1605,6 +1812,8 @@ class TestRefusedCertificateBackOff(_RealSubmitTestCase):
         result, _log_error = self._send(401, '_ZS-INV-2')  # the admin tries: ZATCA is asked
         self.assertEqual(self._tries(), 2)
         self.assertEqual((result['reason_code'], result['http_code']), ('credentials_refused', 401))
+        # the toast's words (zatcareason A): the screens show them; they never read the code out of the message
+        self.assertEqual(result['reason'], zatca_sending.reason_words('credentials_refused'))
         # a refusal during the wait does not add one (the steps follow time, not how many sends were made)
         self.assertEqual(zatca_sending.sender_backoff(self.SENDER)['refusals'], 1)
 

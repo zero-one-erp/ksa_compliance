@@ -464,6 +464,15 @@ class TestWhatCameOfIt(unittest.TestCase):
         self.assertEqual(codes, [f'BR-{n:02d}' for n in range(rules.MAX_RULE_CODES)])
 
 
+class TestUnclearedTaxInvoiceRule(unittest.TestCase):
+    def test_every_status_is_either_cleared_or_alerted_on_after_an_hour(self):
+        # z3 A: a tax invoice is alerted on unless ZATCA holds it (cleared, with warnings, or a duplicate)
+        statuses = rules.PENDING_STATUSES + rules.SENT_STATUSES + rules.FAILED_STATUSES
+        self.assertEqual(set(rules.UNCLEARED_STATUSES), set(statuses) - set(rules.SENT_STATUSES))
+        self.assertEqual(rules.UNCLEARED_ALERT_AFTER_HOURS, 1)
+        self.assertGreaterEqual(rules.UNCLEARED_ALERTS_EACH_UP_TO, 1)
+
+
 class TestArabic(unittest.TestCase):
     """Every message the sending code shows and every field label it added has an Arabic row in ar.csv."""
 

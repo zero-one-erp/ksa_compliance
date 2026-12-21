@@ -692,11 +692,11 @@
   },
   {
    "default": "0",
-   "description": "Set once the alert before the 24 hour reporting limit was sent",
+   "description": "Set once the late alert was sent: a simplified invoice near the 24 hour reporting limit, or a tax invoice ZATCA has not cleared an hour after its issue",
    "fieldname": "deadline_alert_sent",
    "fieldtype": "Check",
    "hidden": 1,
-   "label": "Reporting Deadline Alert Sent",
+   "label": "Late Alert Sent",
    "no_copy": 1,
    "read_only": 1
   }
@@ -709,7 +709,7 @@
    "link_fieldname": "invoice_additional_fields_reference"
   }
  ],
- "modified": "2026-12-20 12:00:00.000000",
+ "modified": "2026-12-20 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "KSA Compliance",
  "name": "Sales Invoice Additional Fields",
