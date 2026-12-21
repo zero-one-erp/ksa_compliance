@@ -8,6 +8,22 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+## ZerOne 0.61.20 — 2026-12-21
+
+For ZerOne 0.5.13. A migrate adds the cleared-copy fields on Sales Invoice Additional Fields and runs two patches:
+`_2026_12_20_keep_cleared_copies` (submitted standard records that ZATCA accepted take their cleared copy from their
+own logs, or are marked missing; it writes only blank records, so it can run again) and
+`_2026_12_20_index_siaf_creation`.
+
+- fix(zatca): **each line's tax from its own category, not the item's first line** (#26): the XML's totals equal the
+  bill.
+- fix(zatca): **a refused certificate is backed off** (#27), never «Accepted» on an unreadable answer, and each
+  invoice keeps its own reason.
+- feat(zatca): **ZATCA's cleared copy of a standard invoice is kept and its QR printed** (ZR-960, #28).
+- feat(zatca): **the accounts users are alerted on a tax invoice not cleared an hour after issue** (z3 A, #30): holders
+  of Accounts User or Accounts Manager who may read the company's invoices of that doctype; the 24-hour alert keeps
+  its window and roles. Its Arabic is in zerone_translation #735.
+
 ## ZerOne 0.61.19 — 2026-12-13
 
 For ZerOne 0.5.5. A migrate adds three fields (the signing unit on Sales Invoice Additional Fields; «default unit» and
