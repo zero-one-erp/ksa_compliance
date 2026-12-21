@@ -515,7 +515,17 @@ class TheStepsReadTheStoredUnit(unittest.TestCase):
     def test_the_sending_runs_read_the_row_s_unit(self):
         query = self.source(PACKAGE / 'background_jobs.py', 'build_query')
         self.assertIn('doctype.business_settings', query)
-        self.assertIn('siaf.business_settings', self.source(PACKAGE / 'zatca_sending.py', 'find_near_deadline'))
+        # The 24 hour alert: its rows come from the query it shares with the not-cleared alert, whose select carries
+        # the stored unit, and the run reads each row's mode through it (ModeResolver.unit reads row.business_settings).
+        sending = PACKAGE / 'zatca_sending.py'
+        self.assertIn('_find_not_alerted(', self.source(sending, 'find_near_deadline'))
+        shared = self.source(sending, '_find_not_alerted')
+        start = shared.index('select siaf.')
+        self.assertIn('siaf.business_settings', shared[start:shared.index(' from ', start)])
+        run = self.source(sending, 'alert_near_reporting_limit')
+        self.assertIn('find_near_deadline(now)', run)
+        self.assertIn('resolver.mode(row)', run)
+        self.assertIn("row.get('business_settings')", self.source(sending, 'unit', 'ModeResolver'))
 
     def test_the_submit_hooks_store_the_unit_they_chose(self):
         for path, name, made in (
