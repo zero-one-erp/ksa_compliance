@@ -15,6 +15,7 @@ raise an alert.
 from __future__ import annotations
 
 import datetime
+import json
 import re
 from typing import Literal, Optional
 
@@ -254,3 +255,156 @@ def resend_log(http_code: Optional[int], invoice: str, siaf: str) -> tuple[str, 
             'by the next run or by «Send now».'
         )
     return RESEND_LOG_TITLE, f"Sending invoice {invoice} through {siaf} failed with 'Resend' status."
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Backing off a refused certificate or secret (ZR-963)
+#
+# ZATCA refusing the sender's certificate or secret (401/403) refuses every invoice of that sender alike, and no
+# number of tries helps until an admin fixes them. The automatic runs (hourly and scheduled) therefore try one invoice
+# of that sender and leave the rest; after each refusal in a row they wait longer before trying again: 1, 2, 4, 8 and
+# 16 hours, then once a day. Any answer ZATCA gives about an invoice itself ends the wait. «Send now» is never held
+# back: it is how an admin tries again once the certificate or secret is fixed.
+AUTH_BACKOFF_HOURS = (1, 2, 4, 8, 16, 24)
+# The hourly job starts a little after the hour or a little before; a wait of «1 hour» must not skip that run too
+BACKOFF_SLACK = datetime.timedelta(minutes=5)
+
+
+def auth_backoff(refusals: int) -> datetime.timedelta:
+    """How long the automatic runs leave a sender alone after `refusals` refusals in a row of its credentials."""
+    if refusals <= 0:
+        return datetime.timedelta(0)
+    return datetime.timedelta(hours=AUTH_BACKOFF_HOURS[min(refusals, len(AUTH_BACKOFF_HOURS)) - 1])
+
+
+def next_backoff(state: Optional[dict], http_code: Optional[int], now: datetime.datetime) -> Optional[dict]:
+    """A sender's back-off after a send that got `http_code`: {'refusals', 'until' (ISO time)}, or None for none.
+
+    A refused certificate or secret adds a refusal, but only once the current wait has ended: refusals during a wait
+    (sends at submission, «send now») leave it as it is, so the steps follow time, not how many invoices were made.
+    Any other answer from ZATCA (2xx, 3xx, 400, 409, 429, 5xx) ends the back-off; no answer at all (code 0 or None: a
+    timeout, an unreadable answer) changes nothing."""
+    if is_auth_failure(http_code):
+        if backoff_holds(state, now):
+            return state
+        refusals = int((state or {}).get('refusals') or 0) + 1
+        return {'refusals': refusals, 'until': (now + auth_backoff(refusals)).isoformat()}
+    if http_code:
+        return None
+    return state
+
+
+def backoff_holds(state: Optional[dict], now: datetime.datetime) -> bool:
+    """Whether the automatic runs still leave the sender alone at `now` (a run starting up to BACKOFF_SLACK early is
+    the try)."""
+    if not isinstance(state, dict) or not state.get('until'):
+        return False
+    try:
+        until = datetime.datetime.fromisoformat(str(state['until']))
+    except ValueError:
+        return False
+    return now < until - BACKOFF_SLACK
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# What came of each invoice, and why (the sending report)
+
+ReportOutcome = Literal['cleared', 'reported', 'failed', 'waiting']
+REPORT_OUTCOMES = ('cleared', 'reported', 'failed', 'waiting')
+
+# Why an invoice stands where it does, as a fixed code the screens can rely on (ZR-957: they matched «401» in the
+# message text). '' for an invoice ZATCA accepted without a remark.
+REASON_CODES = (
+    '',
+    'not_sent_yet',  # waiting: ZATCA was never asked about it
+    'no_answer',  # waiting: ZATCA did not answer, or its answer could not be read
+    'authority_busy',  # waiting: ZATCA answered 429 (too many requests)
+    'authority_error',  # waiting: ZATCA answered with an error of its own (5xx, 413, another code)
+    'credentials_refused',  # waiting: ZATCA refused the certificate or secret (401/403), not the invoice
+    'warnings',  # accepted with warnings
+    'already_at_zatca',  # Duplicate (208/409): an earlier send reached ZATCA
+    'rejected',  # ZATCA refused the invoice itself (400)
+    'clearance_switched_off',  # 303: ZATCA had switched clearance off
+    'failed',  # any other final status
+    'held',  # never sent: an opening balance, or a note on one (openings.py); the list sets it, not send_reason
+    'local_error',  # a send stopped on this side before ZATCA was asked (settings, credentials, XML, an exception)
+)
+MAX_RULE_CODES = 10
+_RULE_CODE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}')
+_RULE_CODE_IN_TEXT = re.compile(r'"code"\s*:\s*"([^"]{1,64})"')
+
+
+def report_outcome(integration_status: Optional[str], is_standard: bool) -> ReportOutcome:
+    """«cleared» (a standard invoice ZATCA took), «reported» (a simplified one), «failed» (final, not taken) or
+    «waiting» (no record yet, or pending)."""
+    if integration_status in SENT_STATUSES:
+        return 'cleared' if is_standard else 'reported'
+    if not integration_status or integration_status in PENDING_STATUSES:
+        return 'waiting'
+    return 'failed'
+
+
+def send_reason(integration_status: Optional[str], http_code: Optional[int], attempted: bool) -> str:
+    """The reason code (REASON_CODES) of an invoice whose latest record carries `integration_status`, ZATCA's latest
+    answer about it having been `http_code` (None when none is on record). `attempted`: it was sent at least once."""
+    if integration_status == 'Accepted':
+        return ''
+    if integration_status == 'Accepted with warnings':
+        return 'warnings'
+    if integration_status in ALREADY_AT_ZATCA_STATUSES:
+        return 'already_at_zatca'
+    if integration_status == 'Rejected':
+        return 'rejected'
+    if integration_status == 'Clearance switched off':
+        return 'clearance_switched_off'
+    if integration_status and integration_status not in PENDING_STATUSES:
+        return 'failed'
+    if http_code is None:
+        return 'no_answer' if attempted else 'not_sent_yet'
+    if is_auth_failure(http_code):
+        return 'credentials_refused'
+    if not http_code:
+        return 'no_answer'
+    if http_code == 429:
+        return 'authority_busy'
+    return 'authority_error'
+
+
+def send_now_reason(integration_status: Optional[str], http_code: Optional[int]) -> str:
+    """The reason code of a send just made: as send_reason, except that a send which left the invoice pending without
+    asking ZATCA (`http_code` None: missing settings, token or secret, no signed XML, an exception) is our side's
+    failure, 'local_error', not ZATCA's silence."""
+    if http_code is None and (not integration_status or integration_status in PENDING_STATUSES):
+        return 'local_error'
+    return send_reason(integration_status, http_code, attempted=True)
+
+
+def rule_codes(zatca_message: Optional[str], warnings: bool = False) -> list[str]:
+    """ZATCA's rule codes (BR-KSA-17, BR-CO-13, ...) in its stored answer: its errors, or with `warnings` its
+    warnings. Only the codes, never the answer's text (it can carry the invoice). At most MAX_RULE_CODES, in order,
+    each once; [] when the answer names none or cannot be read."""
+    text = zatca_message or ''
+    found: list[str] = []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        results = data.get('validationResults')
+        results = results if isinstance(results, dict) else {}
+        items = []
+        nested = results.get('warningMessages' if warnings else 'errorMessages')
+        for value in (nested, data.get('warnings' if warnings else 'errors')):
+            if isinstance(value, list):  # any other shape names no code, and never breaks the list
+                items += value
+        found = [str(item.get('code')) for item in items if isinstance(item, dict) and item.get('code')]
+    elif not warnings:
+        # Not JSON (an HTTP error's answer is stored as it came): the codes it names, if any
+        found = _RULE_CODE_IN_TEXT.findall(text)
+    codes: list[str] = []
+    for code in found:
+        if _RULE_CODE.fullmatch(code) and code not in codes:
+            codes.append(code)
+        if len(codes) == MAX_RULE_CODES:
+            break
+    return codes

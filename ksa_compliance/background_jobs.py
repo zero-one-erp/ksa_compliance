@@ -7,8 +7,8 @@ from pypika import Order
 from pypika.queries import QueryBuilder
 
 from ksa_compliance import logger
-from ksa_compliance.zatca_sending_rules import PENDING_STATUSES
-from ksa_compliance.zatca_sending import ModeResolver, send_pending, should_send_in_run
+from ksa_compliance.zatca_sending_rules import PENDING_STATUSES, is_standard_transaction
+from ksa_compliance.zatca_sending import ModeResolver, held_back, send_pending, sender_of, should_send_in_run
 
 
 # The roles that may start a sending run by hand: the same rule as D-20261124-209 for the sending controls
@@ -39,6 +39,8 @@ def add_batch_to_background_queue(check_date=datetime.date.today()):
             job_name='Sync E-Invoices',
             deduplicate=True,
             job_id=f'Sending invoices {check_date}',
+            # A person asked for this run: like «send now», it is never held back by a refused certificate's wait
+            ignore_backoff=True,
         )
     except Exception as ex:
         logger.error('An error occurred queueing the job', exc_info=ex)
@@ -49,14 +51,19 @@ def sync_e_invoices(
     batch_size: int = 100,
     dry_run: bool = False,
     companies: Optional[list[str]] = None,
+    ignore_backoff: bool = False,
 ):
     """Sends pending additional fields to ZATCA.
 
     Without `companies` this is the hourly run: it sends standard invoices, and simplified ones whose company sends
     live or in (legacy) batches; under a scheduled mode it only retries simplified ones already attempted. With
     `companies` it is those companies' scheduled run and sends everything they have pending. Neither sends for a
-    company whose automatic sending is paused (ZATCA Business Settings, sending_paused)."""
+    company whose automatic sending is paused (ZATCA Business Settings, sending_paused). Neither sends for a sender
+    whose certificate or secret ZATCA refused lately, until its back-off ends (zatca_sending_rules.next_backoff,
+    ZR-963): one try per back-off, not two calls and two log rows per pending invoice every hour. The back-off never
+    holds a standard (B2B) invoice, nor a run a person started (`ignore_backoff`, the «E-Invoicing Sync» button)."""
     prefix = '[Dry run] ' if dry_run else ''
+    waiting: set[str] = set()  # the senders this run leaves alone, each logged once
     run = f'scheduled run for {companies}' if companies is not None else 'hourly run'
     logger.info(f'{prefix}Syncing with ZATCA in batches of {batch_size} ({run})')
     resolver = ModeResolver()
@@ -90,6 +97,17 @@ def sync_e_invoices(
         for doc in additional_field_docs:
             try:
                 if not should_send_in_run(doc, resolver, companies):
+                    continue
+
+                # A sender whose certificate or secret ZATCA refused lately is left alone until its back-off ends
+                # (ZR-963): its first invoice in a run is the one try, the rest wait (send_pending records each answer).
+                # Never a standard (B2B) invoice, which the buyer needs cleared, and never in a run a person started.
+                may_wait = not ignore_backoff and not is_standard_transaction(doc.get('invoice_type_transaction'))
+                sender = sender_of(doc, resolver) if may_wait else None
+                if sender and held_back(sender):
+                    if sender not in waiting:
+                        waiting.add(sender)
+                        logger.info(f'{prefix}{sender}: its certificate or secret was refused lately; not sent now')
                     continue
 
                 logger.info(f'{prefix}Submitting {doc.name}')

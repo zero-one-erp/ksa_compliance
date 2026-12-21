@@ -1,8 +1,12 @@
 # Copyright (c) 2024, LavaLoon and contributors
 # For license information, please see license.txt
-from ksa_compliance.ksa_compliance.report.zatca_integration_details.zatca_integration_details import get_pie_chart_data
+from ksa_compliance.ksa_compliance.report.zatca_integration_details.zatca_integration_details import (
+    get_pie_chart_data,
+    refuse_unreadable_company,
+)
 
 import frappe
+from frappe import _
 from datetime import datetime
 
 
@@ -22,18 +26,19 @@ def execute(filters=None):
                         """
         )
 
+    refuse_unreadable_company(filters.get('company_filter'))
     data = get_zatca_integration_summary_data(filters=filters)
 
     if data:
         labels = [row['integration_status'] for row in data]
         values = {row['integration_status']: row['records_count'] for row in data}
-        chart = get_pie_chart_data(title='Zatca Integration Status', labels=labels, values=values)
+        chart = get_pie_chart_data(title=_('ZATCA Integration Status'), labels=labels, values=values)
         records_count = sum(row['records_count'] for row in data)
 
         report_summary = [
             {
                 'value': records_count,
-                'label': 'Number of records',
+                'label': _('Number of records'),
                 'datatype': 'Number',
             },
         ]
@@ -44,11 +49,16 @@ def execute(filters=None):
 
 def get_columns():
     return [
-        {'fieldname': 'integration_status', 'fieldtype': 'Data', 'label': 'ZATCA Integration status', 'width': 200},
-        {'fieldname': 'records_count', 'fieldtype': 'Int', 'label': 'Total Number of invoices', 'width': 150},
-        {'fieldname': 'net_total', 'fieldtype': 'Currency', 'label': 'Net Total Amount', 'width': 150},
-        {'fieldname': 'total_taxes_and_charges', 'fieldtype': 'Currency', 'label': 'VAT Total Amount', 'width': 150},
-        {'fieldname': 'grand_total', 'fieldtype': 'Currency', 'label': 'Grand Total Amount', 'width': 150},
+        {'fieldname': 'integration_status', 'fieldtype': 'Data', 'label': _('ZATCA Integration Status'), 'width': 200},
+        {'fieldname': 'records_count', 'fieldtype': 'Int', 'label': _('Total Number of invoices'), 'width': 150},
+        {'fieldname': 'net_total', 'fieldtype': 'Currency', 'label': _('Net Total Amount'), 'width': 150},
+        {
+            'fieldname': 'total_taxes_and_charges',
+            'fieldtype': 'Currency',
+            'label': _('VAT Total Amount'),
+            'width': 150,
+        },
+        {'fieldname': 'grand_total', 'fieldtype': 'Currency', 'label': _('Grand Total Amount'), 'width': 150},
     ]
 
 
@@ -65,7 +75,7 @@ def get_zatca_integration_summary_data(filters):
             ON inv.name = zi.sales_invoice
             WHERE inv.company = %(company)s
             AND inv.docstatus = 1
-            AND inv.posting_date BETWEEN %(from_date)s AND DATE_ADD(%(to_date)s, INTERVAL 1 DAY)
+            AND inv.posting_date BETWEEN %(from_date)s AND %(to_date)s
             AND zi.is_latest = 1
             GROUP BY zi.integration_status
           """

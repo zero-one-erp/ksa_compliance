@@ -252,6 +252,12 @@ def api_call(
         if response is not None:
             logger.info(f'Response: {response.text}')
             status_code = response.status_code
+        if 200 <= status_code < 300:
+            # ZATCA answered «OK» but its answer could not be read (ZR-469): nothing tells what it took. Code 0 (no
+            # usable answer) leaves the invoice pending (Resend), never «Accepted»; the next send gets ZATCA's real
+            # answer, or Duplicate (208/409) if the first one reached it, so nothing is counted twice.
+            logger.error(f'ZATCA answered HTTP {status_code} but its answer could not be read; treated as no answer')
+            status_code = 0
         return Err(error), status_code
 
 

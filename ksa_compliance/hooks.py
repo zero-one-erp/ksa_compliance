@@ -170,6 +170,16 @@ doc_events = {
     'Branch': {
         'validate': 'ksa_compliance.standard_doctypes.branch.validate_branch',
     },
+    # New credentials (onboarding, a production CSID, a renewal, a corrected secret) end a refused sender's back-off
+    # (validate flags them while a new secret is still plain text; Frappe masks Password fields before on_update)
+    'ZATCA Business Settings': {
+        'validate': 'ksa_compliance.zatca_sending.flag_new_credentials',
+        'on_update': 'ksa_compliance.zatca_sending.clear_backoff_on_new_credentials',
+    },
+    'ZATCA EGS': {
+        'validate': 'ksa_compliance.zatca_sending.flag_new_credentials',
+        'on_update': 'ksa_compliance.zatca_sending.clear_backoff_on_new_credentials',
+    },
 }
 
 # Scheduled Tasks

@@ -46,6 +46,8 @@ class TestQueueGuard(ZeroneSiteTestCase):
     def test_a_zatca_manager_queues_the_run(self):
         background_jobs.add_batch_to_background_queue('2026-11-29')
         self.enqueue.assert_called_once()
+        # a run a person started is never held back by a refused certificate's wait (#27 review B2)
+        self.assertIs(self.enqueue.call_args.kwargs.get('ignore_backoff'), True)
 
     def test_a_user_without_the_role_is_refused(self):
         _user(USER, ('Accounts Manager',))

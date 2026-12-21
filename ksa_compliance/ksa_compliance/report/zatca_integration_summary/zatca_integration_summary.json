@@ -4,7 +4,7 @@
   {
    "fieldname": "integration_status",
    "fieldtype": "Data",
-   "label": "ZATCA Integration status",
+   "label": "ZATCA Integration Status",
    "width": 200
   },
   {

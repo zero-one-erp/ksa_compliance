@@ -6,6 +6,17 @@ from frappe import _
 from datetime import datetime
 
 
+def refuse_unreadable_company(company) -> None:
+    """ZerOne: both ZATCA reports read the chosen company in raw SQL, so Frappe applies no user permission to it and
+    neither has a Company column for one to work on. The company is checked here, as the sending list does:
+    PermissionError without Sales Invoice read, or for a company the user's Company permissions do not allow."""
+    from ksa_compliance.zatca_sending import _user_may_read_company
+
+    frappe.has_permission('Sales Invoice', 'read', throw=True)
+    if not company or not _user_may_read_company(company, 'Sales Invoice'):
+        raise frappe.PermissionError(_('Not permitted for company {0}').format(company))
+
+
 def execute(filters=None):
     columns, data, chart, report_summary = [], [], None, []
     if not filters:
@@ -20,6 +31,7 @@ def execute(filters=None):
                         code=400
                         """
         )
+    refuse_unreadable_company(filters.get('company_filter'))
     try:
         data = get_zatca_integration_details_data(filters=filters)
         columns = get_columns()
@@ -27,7 +39,7 @@ def execute(filters=None):
         report_summary = [
             {
                 'value': records_count,
-                'label': 'Number of records',
+                'label': _('Number of records'),
                 'datatype': 'Number',
             },
         ]
@@ -53,7 +65,7 @@ def execute(filters=None):
             elif label == 'Accepted with warnings':
                 colors.append('yellow')
         chart = get_pie_chart_data(
-            title='Zatca Integration Status', labels=labels, values=values, height=250, colors=colors
+            title=_('ZATCA Integration Status'), labels=labels, values=values, height=250, colors=colors
         )
 
         # return columns, data, message, chart, report_summary, primitive_summary
@@ -77,15 +89,13 @@ def get_zatca_integration_details_data(filters):
                 RIGHT JOIN `tabSales Invoice` inv
                 ON inv.name = zi.sales_invoice
                 WHERE inv.company = %(company)s
-                AND inv.posting_date BETWEEN %(from_date)s AND DATE_ADD(%(to_date)s, INTERVAL 1 DAY)
+                AND inv.posting_date BETWEEN %(from_date)s AND %(to_date)s
                 AND zi.is_latest = 1
-                AND (
-                (%(integration_status_filter)s = 'All' AND zi.integration_status IN ('All', 'Ready For Batch', 'Resend', 'Accepted with warnings', 'Accepted', 'Rejected', 'Clearance switched off'))
-                ) OR
-                (
-                (%(integration_status_filter)s != 'All' AND zi.integration_status = %(integration_status_filter)s)
-                )
+                AND (%(integration_status_filter)s = 'All' OR zi.integration_status = %(integration_status_filter)s)
             """
+    # ZerOne: the status condition was «... AND (all) OR (one status)», so a chosen status listed that status's
+    # invoices of every company, every date and every generation; and the to date ran a day over (posting_date is a
+    # date). One parenthesised condition now, under the company, the dates and the latest record.
 
     return frappe.db.sql(
         query=query,
