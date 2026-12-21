@@ -12,6 +12,7 @@
   "precomputed_invoice",
   "amended_from",
   "integration_status",
+  "cleared_copy",
   "last_attempt",
   "deadline_alert_sent",
   "invoice_doctype",
@@ -93,6 +94,8 @@
   "invoice_xml",
   "download_xml",
   "download_zatca_pdf",
+  "cleared_xml",
+  "cleared_xml_sha256",
   "allow_submit",
   "tab_4_tab",
   "validation_section",
@@ -101,6 +104,38 @@
   "validation_errors"
  ],
  "fields": [
+  {
+   "depends_on": "eval:doc.cleared_copy",
+   "description": "ZATCA's cleared copy of a standard (B2B) invoice is the invoice in law. It is kept once, as received, and never changed; the printed QR and the PDF/A-3 use it.",
+   "fieldname": "cleared_copy",
+   "fieldtype": "Select",
+   "in_standard_filter": 1,
+   "label": "ZATCA Cleared Copy",
+   "no_copy": 1,
+   "options": "\nCleared copy kept\nCleared copy missing",
+   "read_only": 1
+  },
+  {
+   "description": "ZATCA's cleared copy of the invoice, as received",
+   "fieldname": "cleared_xml",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "ignore_xss_filter": 1,
+   "label": "Cleared XML",
+   "no_copy": 1,
+   "print_hide": 1,
+   "read_only": 1,
+   "report_hide": 1
+  },
+  {
+   "depends_on": "eval:doc.cleared_xml_sha256",
+   "fieldname": "cleared_xml_sha256",
+   "fieldtype": "Data",
+   "label": "Cleared XML SHA-256",
+   "no_copy": 1,
+   "print_hide": 1,
+   "read_only": 1
+  },
   {
    "fieldname": "section_break_jlnr",
    "fieldtype": "Section Break"
