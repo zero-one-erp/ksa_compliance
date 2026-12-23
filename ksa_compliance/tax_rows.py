@@ -57,14 +57,16 @@ SIGNS = {
 
 def split(rows) -> tuple[list, list]:
     """(the VAT rows, the other charges). The VAT is the rows most surely so on this document (``sign``), whatever else is
-    on their own account, and the 0% rows. The rest are charges."""
+    on their own account and does not name itself a charge, and the 0% rows. The rest are charges."""
     signs = [sign(row) for row in rows]
     best = max(signs, default=0) or None
     own = {row.get('account_head') for row, found in zip(rows, signs) if found == best and _place(row) < 2} - {None, ''}
     vat, charges = [], []
     for row, found in zip(rows, signs):
-        is_vat = found == best or row.get('account_head') in own or says(row) == AT_ZERO
-        (vat if is_vat else charges).append(row)
+        named = says(row)
+        # A shop may keep its other taxes and fees on the VAT's account too. What says VAT there is VAT, also below 0
+        on_it = row.get('account_head') in own and (named != 'a charge' or _name(row) in ('VAT', 'tax'))
+        (vat if found == best or on_it or named == AT_ZERO else charges).append(row)
     return vat, charges
 
 

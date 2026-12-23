@@ -138,8 +138,19 @@ CASES = [
         0,
     ),
     ('VAT on two lines', [row('القيمة\nالمضافة', 'Output - C', 11.25), VAT_ZERO], 0),
-    # A row on the VAT's own account is VAT; an income or expense account is not the VAT's own, nor is that of a 0% row
-    ('VAT on the goods and on the delivery', [on('Output - C', TAX), row('On the delivery', 'Output - C', 1.5)], 0),
+    # A row on the VAT's own account is VAT, unless it names itself a charge: a shop may keep its other taxes and fees there
+    ('VAT on the goods and on the rest', [on('Output - C', TAX), row('On the rest', 'Output - C', 1.5)], 0),
+    ('VAT on the goods and on the delivery', [on('Output - C', TAX), on('Output - C', DELIVERY_TAX)], 0),
+    ('VAT that is taken back', [TAX, row('إلغاء ضريبة القيمة المضافة', 'المخرجات - C', -11.25, -15)], 0),
+    ('and that says tax alone', [TAX, row('إلغاء الضريبة', 'المخرجات - C', -11.25, -15)], 0),
+    ("a retention on the VAT's own account", [TAX, on('المخرجات - C', RETENTION_BEFORE_VAT)], -7.5),
+    ("a delivery on the VAT's own account", [TAX, on('المخرجات - C', DELIVERY)], 10),
+    (
+        "a tobacco fee on the VAT's own account",
+        [on('Output - C', VAT_BY_ITEMS), on('Output - C', TOBACCO_BY_ITEMS)],
+        20,
+    ),
+    # An income or expense account is not the VAT's own, nor is that of a 0% row
     ('VAT and freight on one expense account', [on('Other costs - C', VAT), on('Other costs - C', COVER)], 10),
     ('a fee on the account of the 0% row', [VAT, TAX_ZERO, on('المخرجات 0 - C', COVER)], 10),
     ('two rows with no account yet', [on(None, VAT), on(None, DELIVERY)], 10),
