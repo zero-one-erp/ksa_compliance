@@ -26,7 +26,7 @@ PACKAGE = ROOT / 'ksa_compliance'
 #: The rule and its table of sales. zerone_print holds the same two files (zerone_print/printing/tax_rows.py and
 #: tests/tax_rows_cases.py): change them there in the same round, then write the new digest in the two tests.
 SHARED = ('ksa_compliance/tax_rows.py', 'tests/tax_rows_cases.py')
-DIGEST = 'e15a6cb8d5e82cc827171253609f412c5d4904bc98eca81ab688b7eb19017cb9'
+DIGEST = '58877f58fb7ff5df16e627501a9c142b4c52d995a592e3369782bd678aa15ced'
 
 
 class Dict(dict):
@@ -157,10 +157,10 @@ class TestTheQr(ChargesCase):
         papers = [html for html in papers if 'get_zatca_phase_1_qr_for_invoice(' in html]
         self.assertEqual(len(papers), 2)
         for html in papers:
-            self.assertIn('fmt_money(get_zatca_phase_1_vat(doc) | abs', html)
-            self.assertNotIn('total_taxes_and_charges', html)
+            self.assertIn('fmt_money((doc.total_taxes_and_charges - charges_beside_vat(doc)) | abs', html)
+            self.assertEqual(html.count('total_taxes_and_charges'), 1)
         hooks = (PACKAGE / 'hooks.py').read_text(encoding='utf-8')
-        self.assertIn("'ksa_compliance.jinja.get_zatca_phase_1_vat'", hooks)
+        self.assertIn("'ksa_compliance.invoice.charges_beside_vat'", hooks)
 
 
 if __name__ == '__main__':

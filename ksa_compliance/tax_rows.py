@@ -22,8 +22,8 @@ SAYS_TAX = re.compile(r'ضريب[ةه]|ضرائب|(?i:(?<![a-z])tax(?:es)?(?![a-
 # Saudi Arabia's VAT, in percent. A row at another rate is the VAT by its words alone.
 VAT_RATE = 15
 AT_ZERO = 'a tax at 0%'
-# How surely a row is the VAT, by what it says and by its account: (a tax account, where ERPNext's own form looks for a tax;
-# another balance-sheet account; an income or expense account). A charge is kept on the last two, and often speaks of VAT
+# How surely a row is the VAT, by what it says and by its account: (one typed Tax; another balance-sheet account; an income
+# or expense account). A shop keeps its VAT on the first. A charge is more often on the other two, and may speak of VAT
 # itself: «رسوم توصيل شاملة ضريبة القيمة المضافة», «محتجز 10% قبل ضريبة القيمة المضافة». 0 is never the VAT.
 SIGNS = {
     'VAT at its rate': (11, 10, 9),  # «VAT 15%», or VAT at the rate its items' own templates give
