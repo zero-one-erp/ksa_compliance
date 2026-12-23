@@ -26,7 +26,7 @@ PACKAGE = ROOT / 'ksa_compliance'
 #: The rule and its table of sales. zerone_print holds the same two files (zerone_print/printing/tax_rows.py and
 #: tests/tax_rows_cases.py): change them there in the same round, then write the new digest in the two tests.
 SHARED = ('ksa_compliance/tax_rows.py', 'tests/tax_rows_cases.py')
-DIGEST = 'd3d7882cc637a6a4d36f8405e7bc33a492202a0cf8169a81ed3cad902f4f8212'
+DIGEST = '9e9d8a89ce28337e2c381cf6a1fd5ccb93f6d30dc1a45459c7b1db67791fc7ba'
 
 
 class Dict(dict):

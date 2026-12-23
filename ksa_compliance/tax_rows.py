@@ -56,28 +56,24 @@ SIGNS = {
 
 
 def split(rows) -> tuple[list, list]:
-    """(the VAT rows, the other charges). The VAT is the rows most surely so on this document (``sign``), whatever else is
+    """(the VAT rows, the other charges). The VAT is the rows most surely so on this document (``SIGNS``), whatever else is
     on their own account and does not name itself a charge, and the 0% rows. The rest are charges."""
-    signs = [sign(row) for row in rows]
+    names = _names(rows)
+    said = [says(row, name) for row, name in zip(rows, names)]
+    signs = [SIGNS[words][_place(row)] for row, words in zip(rows, said)]
     best = max(signs, default=0) or None
     own = {row.get('account_head') for row, found in zip(rows, signs) if found == best and _place(row) < 2} - {None, ''}
     vat, charges = [], []
-    for row, found in zip(rows, signs):
-        named = says(row)
-        # A shop may keep its other taxes and fees on the VAT's account too. What says VAT there is VAT, also below 0
-        on_it = row.get('account_head') in own and (named != 'a charge' or _name(row) in ('VAT', 'tax'))
-        (vat if found == best or on_it or named == AT_ZERO else charges).append(row)
+    for row, name, words, found in zip(rows, names, said, signs):
+        # What says VAT on the VAT's own account is VAT also below 0: some of it is taken back
+        on_it = row.get('account_head') in own and (words != 'a charge' or name in ('VAT', 'tax'))
+        (vat if found == best or on_it or words == AT_ZERO else charges).append(row)
     return vat, charges
 
 
-def sign(row) -> int:
-    """How surely a row is the VAT (``SIGNS``): the larger, the surer."""
-    return SIGNS[says(row)][_place(row)]
-
-
-def says(row) -> str:
+def says(row, name) -> str:
     """What a row says it is (a key of ``SIGNS``): by its name, and by its rate or its amount alone."""
-    name, rate = _name(row), flt(row.get('rate')) if _by_rate(row) else None
+    rate = flt(row.get('rate')) if _by_rate(row) else None
     speaks = not name and (SAYS_VAT.search(_words(row)) or SAYS_TAX.search(_words(row)))
     if rate == 0 and not flt(row.get('tax_amount')):
         # It takes nothing, so what it speaks of is itself: «مبيعات معفاة من الضريبة»
@@ -105,9 +101,21 @@ def amount(row) -> float:
     return flt(row.get('tax_amount') if after is None else after)
 
 
-def _name(row) -> str:
-    """What a row calls itself: 'VAT', 'tax', 'tax and a charge' or 'a charge', or '' where its words do not tell."""
-    own = ' '.join(SPEAKS_OF_IT.split(text, maxsplit=1)[0] for text in _texts(row))
+def _names(rows) -> list:
+    """What each row calls itself. A shop may keep its fees on the VAT's own account, whose name is not theirs: there a
+    row whose description names a charge is one."""
+    fees = [_called(row.get('description')) == 'a charge' for row in rows]
+    shared = {row.get('account_head') for row, fee in zip(rows, fees) if not fee}
+    names = []
+    for row, fee in zip(rows, fees):
+        head = row.get('account_head')
+        names.append('a charge' if fee and head in shared else _called(row.get('description'), head))
+    return names
+
+
+def _called(*texts) -> str:
+    """'VAT', 'tax', 'tax and a charge' or 'a charge', or '' where the words do not tell."""
+    own = ' '.join(SPEAKS_OF_IT.split(str(text or ''), maxsplit=1)[0] for text in texts)
     if SAYS_VAT.search(own):
         return 'VAT'
     if SAYS_TAX.search(own) and not ANOTHER_TAX.search(own):

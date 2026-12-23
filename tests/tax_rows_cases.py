@@ -130,6 +130,7 @@ CASES = [
         [row('توصيل معفى من الضريبة', 'Courier dues - C', 0.0, 0), on('Courier dues - C', DELIVERY)],
         10,
     ),
+    ('and beside VAT with no name', [NO_NAME_AMOUNT, row('توصيل معفى من الضريبة', 'Courier dues - C', 0.0, 0)], 0),
     # Told by its account's name, whatever the description says
     ('VAT by its account alone', [row('مخرجات 15%', 'ضريبة القيمة المضافة - C', 11.25), VAT_ZERO], 0),
     (
@@ -150,10 +151,22 @@ CASES = [
         [on('Output - C', VAT_BY_ITEMS), on('Output - C', TOBACCO_BY_ITEMS)],
         20,
     ),
+    # The account's name is the VAT's there, not the fee's
+    ('a delivery on an account that is called VAT', [VAT, on('VAT 15% - C', DELIVERY)], 10),
+    ('and that speaks of VAT itself', [VAT, on('VAT 15% - C', DELIVERY_WITH_VAT)], 10),
+    ('a retention there', [VAT, on('VAT 15% - C', RETENTION_BEFORE_VAT)], -7.5),
+    ('a delivery on the account of the 0% row', [VAT_ZERO, on('VAT 0% - C', DELIVERY)], 10),
+    # Where no row there has a better name, the account's name tells them all
+    ('VAT that is called a fee', [row('رسوم حكومية', 'VAT 15% - C', 11.25), VAT_ZERO], 0),
+    (
+        'and for two groups of goods',
+        [row('رسوم حكومية', 'VAT 15% - C', 7.5), row('رسوم حكومية', 'VAT 15% - C', 3.75), VAT_ZERO],
+        0,
+    ),
     # An income or expense account is not the VAT's own, nor is that of a 0% row
     ('VAT and freight on one expense account', [on('Other costs - C', VAT), on('Other costs - C', COVER)], 10),
     ('a fee on the account of the 0% row', [VAT, TAX_ZERO, on('المخرجات 0 - C', COVER)], 10),
-    ('two rows with no account yet', [on(None, VAT), on(None, DELIVERY)], 10),
+    ('two rows with no account yet', [on(None, VAT), on(None, COVER)], 10),
     # A discount: what is left of a charge counts, also where nothing is
     (
         'a delivery after a discount',
