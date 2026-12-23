@@ -12,10 +12,10 @@ import re
 import frappe
 from frappe.utils import flt
 
-# What a row calls itself, in its description or its account's name. VAT is a word of its own, or starts with a capital
-# inside one («InputVAT», «OutputVat»): «Private delivery» and «Renovation» hold «vat».
+# What a row calls itself, in its description or its account's name. VAT is a word of its own («Vatable» too), or a part of
+# one that its capitals tell («InputVAT», «OutputVat», «OUTPUTVAT»): «Private delivery» and «Renovation» hold «vat».
 SAYS_VAT = re.compile(
-    r'(?<![A-Z])V(?:AT|at(?![a-z]))|(?i:(?<![a-z])v\.?a\.?t(?![a-z])|value[ -]added)'
+    r'(?<![A-Z])V(?:AT|at(?![a-z]))|V(?:AT|at)(?![A-Za-z])|(?i:(?<![a-z])v\.?a\.?t(?:able)?(?![a-z])|value[ -]added)'
     r'|قيم[ةه]\s+(?:ال)?مضاف[ةه]|(?<!\w)ض[\s.]+ق[\s.]+م(?![^\W\d])'
 )
 SAYS_TAX = re.compile(r'ضريب|ضرائب|(?i:(?<![a-z])tax(?:es)?(?![a-z]))')
@@ -40,7 +40,7 @@ SPEAKS_OF_IT = re.compile(
 VAT_RATE = 15
 AT_ZERO = 'a tax at 0%'
 # How surely a row is the VAT: by what it says, and by its account (one typed Tax; another balance-sheet account; an
-# income or expense account, where a shop keeps its charges). What says VAT leads; 0 is never the VAT.
+# income or expense account, where a shop keeps its charges). A document's highest are its VAT, unless they are 0.
 SIGNS = {
     'VAT': (12, 12, 10),  # «VAT 15%», «ضريبة 15%», or «ضريبة القيمة المضافة» as a web shop's order brings it: an amount
     'tax': (11, 9, 6),  # «ضريبة»: an amount
@@ -49,7 +49,7 @@ SIGNS = {
     "the items' rates": (11, 7, 2),  # what an item's own template adds, with no name for it
     'tax at another rate': (6, 6, 6),  # «ضريبة 5%»
     'speaks of it': (5, 3, 0),  # «المبيعات الخاضعة للضريبة»: an amount
-    AT_ZERO: (4, 4, 4),  # the VAT of an exempt sale, unless a row above takes some
+    AT_ZERO: (4, 4, 4),  # the VAT of an exempt sale, where no row is surer
     'no name': (3, 2, 0),  # an amount, or another rate
     'a charge': (1, 0, 0),  # on a tax account with nothing surer beside it, it stays in the VAT, as it was
 }
@@ -57,7 +57,7 @@ SIGNS = {
 
 def split(rows) -> tuple[list, list]:
     """(the VAT rows, the other charges). The VAT is the rows most surely so on this document (``SIGNS``), whatever else is
-    on their own account and does not name itself a charge, and the 0% rows. The rest are charges."""
+    on their own balance-sheet account and is no charge (``says``), and the tax's rows at 0%. The rest are charges."""
     names = _names(rows)
     said = [says(row, name) for row, name in zip(rows, names)]
     signs = [SIGNS[words][_place(row)] for row, words in zip(rows, said)]
@@ -102,14 +102,22 @@ def amount(row) -> float:
 
 
 def _names(rows) -> list:
-    """What each row calls itself. A shop may keep its fees on the VAT's own account, whose name is not theirs: there a
-    row whose description names a charge is one."""
-    fees = [_called(row.get('description')) == 'a charge' for row in rows]
-    shared = {row.get('account_head') for row, fee in zip(rows, fees) if not fee}
+    """What each row calls itself, in its description and its account's name. But a shop may keep its fees on the VAT's own
+    account, whose name is not theirs: beside a row there of another name, one whose description names a charge is called
+    a charge. Where it goes on to speak of the tax it may be the VAT on what it names («خدمات خاضعة للضريبة»): then only
+    beside a row that is surer than such words."""
+    called = [_called(row.get('description')) for row in rows]
+    named = {row.get('account_head') for row, name in zip(rows, called) if name != 'a charge'}
+    sure = {
+        row.get('account_head')
+        for row, name in zip(rows, called)
+        if SIGNS[says(row, name)][0] > SIGNS['speaks of it'][0]
+    }
     names = []
-    for row, fee in zip(rows, fees):
-        head = row.get('account_head')
-        names.append('a charge' if fee and head in shared else _called(row.get('description'), head))
+    for row, name in zip(rows, called):
+        words, head = str(row.get('description') or ''), row.get('account_head')
+        a_fee = name == 'a charge' and head in (sure if SPEAKS_OF_IT.search(words) else named)
+        names.append(name if a_fee else _called(words, head))
     return names
 
 

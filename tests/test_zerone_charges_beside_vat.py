@@ -26,7 +26,7 @@ PACKAGE = ROOT / 'ksa_compliance'
 #: The rule and its table of sales. zerone_print holds the same two files (zerone_print/printing/tax_rows.py and
 #: tests/tax_rows_cases.py): change them there in the same round, then write the new digest in the two tests.
 SHARED = ('ksa_compliance/tax_rows.py', 'tests/tax_rows_cases.py')
-DIGEST = '9e9d8a89ce28337e2c381cf6a1fd5ccb93f6d30dc1a45459c7b1db67791fc7ba'
+DIGEST = '88391c8176eb00310acc3d12593cb63b048c2e59e5303e7058c7272e0a5f78c8'
 
 
 class Dict(dict):
@@ -47,16 +47,26 @@ def invoice(*taxes, net=75.0, **over):
     taxes = [Dict(tax, name=f'T-{n}') for n, tax in enumerate(taxes, 1)]
     left = [tax.tax_amount_after_discount_amount for tax in taxes]
     total = round(sum(tax.tax_amount if after is None else after for tax, after in zip(taxes, left)), 2)
-    return Invoice({'doctype': 'Sales Invoice', 'name': 'SINV-1', 'company': 'C', 'posting_date': '2026-12-23',
-                    'posting_time': '18:00:00', 'taxes': taxes, 'total_taxes_and_charges': total,
-                    'grand_total': round(net + total, 2), **over})
+    return Invoice(
+        {
+            'doctype': 'Sales Invoice',
+            'name': 'SINV-1',
+            'company': 'C',
+            'posting_date': '2026-12-23',
+            'posting_time': '18:00:00',
+            'taxes': taxes,
+            'total_taxes_and_charges': total,
+            'grand_total': round(net + total, 2),
+            **over,
+        }
+    )
 
 
 class ChargesCase(unittest.TestCase):
     def setUp(self):
         frappe = ModuleType('frappe')
         frappe._ = lambda text, *a, **k: text
-        frappe.whitelist = lambda *a, **k: (lambda fn: fn)
+        frappe.whitelist = lambda *a, **k: lambda fn: fn
         types = {'account_type': 0, 'root_type': 1}
         frappe.get_cached_value = lambda doctype, name, field: ACCOUNTS[name][types[field]]
         self.settings = Dict(status='Active', vat_registration_number='300000000000003')
@@ -70,9 +80,14 @@ class ChargesCase(unittest.TestCase):
         clock = ModuleType('ksa_compliance.zatca_clock')
         clock.site_zone = lambda: None
         clock.qr_timestamp = lambda date, time, zone: f'{date}T{time}'
-        modules = {'frappe': frappe, 'frappe.utils': utils, 'frappe.utils.data': data,
-                   'pyqrcode': ModuleType('pyqrcode'), 'ksa_compliance.zatca_clock': clock,
-                   'ksa_compliance.zatca_unit': ModuleType('ksa_compliance.zatca_unit')}
+        modules = {
+            'frappe': frappe,
+            'frappe.utils': utils,
+            'frappe.utils.data': data,
+            'pyqrcode': ModuleType('pyqrcode'),
+            'ksa_compliance.zatca_clock': clock,
+            'ksa_compliance.zatca_unit': ModuleType('ksa_compliance.zatca_unit'),
+        }
         doctypes = 'ksa_compliance.ksa_compliance.doctype'
         for name, attr in (
             ('semantic_version', 'Version'),
@@ -80,8 +95,10 @@ class ChargesCase(unittest.TestCase):
             ('erpnext.accounts.doctype.sales_invoice.sales_invoice', 'SalesInvoice'),
             ('erpnext.setup.doctype.branch.branch', 'Branch'),
             (f'{doctypes}.zatca_business_settings.zatca_business_settings', 'ZATCABusinessSettings'),
-            (f'{doctypes}.zatca_phase_1_business_settings.zatca_phase_1_business_settings',
-             'ZATCAPhase1BusinessSettings'),
+            (
+                f'{doctypes}.zatca_phase_1_business_settings.zatca_phase_1_business_settings',
+                'ZATCAPhase1BusinessSettings',
+            ),
         ):
             parts = name.split('.')
             for depth in range(1, len(parts)):
@@ -106,7 +123,7 @@ class ChargesCase(unittest.TestCase):
         fields = {}
         while raw:
             tag, size = raw[0], raw[1]
-            fields[tag], raw = raw[2:2 + size].decode(), raw[2 + size:]
+            fields[tag], raw = raw[2 : 2 + size].decode(), raw[2 + size :]
         return fields
 
 
@@ -153,7 +170,9 @@ class TestTheQr(ChargesCase):
         self.assertIs(self.jinja._get_qr_inputs(sale.name)[4], sale.total_taxes_and_charges)
 
     def test_the_papers_that_carry_the_qr_print_its_vat(self):
-        papers = [json.loads(path.read_text(encoding='utf-8'))['html'] for path in PACKAGE.glob('**/print_format/*/*.json')]
+        papers = [
+            json.loads(path.read_text(encoding='utf-8'))['html'] for path in PACKAGE.glob('**/print_format/*/*.json')
+        ]
         papers = [html for html in papers if 'get_zatca_phase_1_qr_for_invoice(' in html]
         self.assertEqual(len(papers), 2)
         for html in papers:

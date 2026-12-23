@@ -139,7 +139,7 @@ CASES = [
         0,
     ),
     ('VAT on two lines', [row('القيمة\nالمضافة', 'Output - C', 11.25), VAT_ZERO], 0),
-    # A row on the VAT's own account is VAT, unless it names itself a charge: a shop may keep its other taxes and fees there
+    # A row on the VAT's own account is VAT, unless its name and its rate tell a charge: a shop may keep its fees there too
     ('VAT on the goods and on the rest', [on('Output - C', TAX), row('On the rest', 'Output - C', 1.5)], 0),
     ('VAT on the goods and on the delivery', [on('Output - C', TAX), on('Output - C', DELIVERY_TAX)], 0),
     ('VAT that is taken back', [TAX, row('إلغاء ضريبة القيمة المضافة', 'المخرجات - C', -11.25, -15)], 0),
@@ -156,6 +156,18 @@ CASES = [
     ('and that speaks of VAT itself', [VAT, on('VAT 15% - C', DELIVERY_WITH_VAT)], 10),
     ('a retention there', [VAT, on('VAT 15% - C', RETENTION_BEFORE_VAT)], -7.5),
     ('a delivery on the account of the 0% row', [VAT_ZERO, on('VAT 0% - C', DELIVERY)], 10),
+    ('and beside VAT that its rate tells', [on('VAT 15% - C', NO_NAME), on('VAT 15% - C', DELIVERY_WITH_VAT)], 10),
+    # But a charge's word that goes on to speak of the tax may be the VAT on it, where nothing there is surer
+    (
+        'services subject to the tax, and exempt goods, on one account',
+        [row('خدمات خاضعة للضريبة', 'VAT 15% - C', 11.25), on('VAT 15% - C', VAT_ZERO)],
+        0,
+    ),
+    (
+        'goods and services that are subject to it, on one account',
+        [row('مبيعات خاضعة للضريبة', 'VAT 15% - C', 7.5), row('خدمات خاضعة للضريبة', 'VAT 15% - C', 3.75)],
+        0,
+    ),
     # Where no row there has a better name, the account's name tells them all
     ('VAT that is called a fee', [row('رسوم حكومية', 'VAT 15% - C', 11.25), VAT_ZERO], 0),
     (
@@ -163,7 +175,7 @@ CASES = [
         [row('رسوم حكومية', 'VAT 15% - C', 7.5), row('رسوم حكومية', 'VAT 15% - C', 3.75), VAT_ZERO],
         0,
     ),
-    # An income or expense account is not the VAT's own, nor is that of a 0% row
+    # An income or expense account is not the VAT's own, nor is that of a 0% row beside VAT to pay
     ('VAT and freight on one expense account', [on('Other costs - C', VAT), on('Other costs - C', COVER)], 10),
     ('a fee on the account of the 0% row', [VAT, TAX_ZERO, on('المخرجات 0 - C', COVER)], 10),
     ('two rows with no account yet', [on(None, VAT), on(None, COVER)], 10),
@@ -192,7 +204,8 @@ CASES = [
     ('what the services put out, on a tax account', [row('مخرجات الخدمات', 'المخرجات - C', 11.25)], 0),
     ("and at the items' rates, beside a fee", [row('Output services', 'المخرجات - C', 11.25, 0), DELIVERY], 10),
     ('but not an amount on an income account', [on('Sales - C', COVER)], 10),
-    # An amount that has no name of its own and speaks of the tax is surer than one that says nothing, or takes nothing
+    # An amount that has no name of its own and speaks of the tax is surer than one on such an account that says nothing. On
+    # a tax account it is surer than a 0% row too
     (
         'sales subject to VAT, and exempt ones',
         [row('المبيعات الخاضعة لضريبة القيمة المضافة', 'المخرجات - C', 11.25), VAT_ZERO],
@@ -212,7 +225,7 @@ CASES = [
         10,
     ),
     ('packing by rate that speaks of it', [VAT_ZERO, row('تغليف 10% شامل الضريبة', 'Duties - C', 7.5, 10)], 7.5),
-    # What names a charge and a tax may be either: VAT where nothing is surer, but not where a shop keeps its charges
+    # What names a charge and a tax may be either: VAT where nothing is surer. Where a shop keeps its charges, a 0% row is
     ('a tax on the goods and one on the delivery', [TAX_AMOUNT, DELIVERY_TAX], 0),
     ('the same on two other liabilities', [on('Output - C', TAX_AMOUNT), on('Dues - C', DELIVERY_TAX)], 0),
     ('a tax on the delivery, and exempt goods', [on('Output - C', DELIVERY_TAX), VAT_ZERO], 0),
@@ -311,11 +324,12 @@ def names(text):
     return [name.strip() for line in text.strip().splitlines() for name in line.split('|')]
 
 
-#: What a row may be called. One that says VAT or tax is surer than 15% with no name, so these are VAT. In the last three
-#: lines, what it says of the tax comes after its own name, or is its only name
+#: What a row may be called. On a liability, one that says VAT or tax is surer than 15% with no name, so these are VAT. In
+#: the last three lines, what it says of the tax comes after its own name, or is its only name
 IS_VAT = """
 القيمه المضافه | قيمة مضافة | ضريبه | ضرائب | الرسوم الضريبية | المبلغ الضريبي | ضريبة الشحن | ض.ق.م | ض ق م | ض.ق.م15%
-V.A.T. 15% | Value-added | value added | OutputVAT | OutputVat | vat_15 | Tax | Taxes | VAT on delivery | VAT on tobacco
+V.A.T. 15% | Value-added | value added | OutputVAT | OutputVat | VATPayable | VatPayable | OUTPUTVAT | KSAVat 15%
+vat_15 | Vatable sales | Tax | Taxes | VAT on delivery | VAT on tobacco
 ضريبة القيمة المضافة على المبيعات الخاضعة للضريبة | ضريبة القيمة المضافة على رسوم التوصيل | VAT (included) | Incl. VAT
 رسوم ضريبة القيمة المضافة | شامل ضريبة القيمة المضافة | مبيعات معدات ضريبة القيمة المضافة | Main Northern VAT
 مجمع ضريبة القيمة المضافة | Output (VAT 15%)
@@ -339,7 +353,7 @@ Packing before VAT | Packing after VAT | Packing outside VAT | Packing exempt fr
 Packing subject to VAT | Packing (no VAT) | Packing not under VAT | Packing, non-VAT | Packing plus VAT
 """
 CASES += [(f'«{name}» speaks of it', [TAX_AMOUNT, row(name, 'Duties - C', 10.0)], 10) for name in names(SPEAKS_OF_IT)]
-#: These are a charge or another tax, also with no VAT on the sale
+#: These are a charge or another tax on a liability, also with no VAT on the sale
 IS_A_CHARGE = """
 رسوم إدارية | رسم إضافي | خدمة الطاولة | توصيل | تكلفة الشحن | عمولة | أتعاب | اتعاب | محتجز | Service | Charges | Delivery
 Shipping | Freight | Courier | Commission | Retention | Fee | Fees
