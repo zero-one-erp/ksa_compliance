@@ -12,68 +12,78 @@ import re
 import frappe
 from frappe.utils import flt
 
-# What a row says it is, in its description or its account's name. VAT is a word of its own, or stands in capitals inside
+# What a row calls itself, in its description or its account's name. VAT is a word of its own, or stands in capitals inside
 # one («InputVAT»): «Private delivery» and «Renovation» hold «vat».
 SAYS_VAT = re.compile(
     r'(?<![A-Z])VAT|(?i:(?<![a-z])vat(?![a-z])|value[ -]added)'
     r'|قيم[ةه]\s+(?:ال)?مضاف[ةه]|(?<!\w)ض[\s.]+ق[\s.]+م(?!\w)'
 )
 SAYS_TAX = re.compile(r'ضريب[ةه]|ضرائب|(?i:(?<![a-z])tax(?:es)?(?![a-z]))')
-# Saudi Arabia's VAT, in percent. A row at another rate is the VAT by its words alone.
+# A tax of its own beside the VAT, and what a shop charges for.
+ANOTHER_TAX = re.compile(
+    r'تبغ|دخان|شيش|معسل|انتقائي|بلدي|استقطاع|جمرك|تصرفات'
+    r'|(?i:tobacco|shisha|excise|selective|municip|withh|customs)'
+)
+A_CHARGE = re.compile(
+    ANOTHER_TAX.pattern + r'|رسوم|رسم|خدم|توصيل|شحن|محتجز'
+    r'|(?i:service|charge|deliver|shipp|freight|courier|retention|(?<![a-z])fees?(?![a-z]))'
+)
+# Where a row stops naming itself and speaks of the tax: «رسوم توصيل | شاملة ضريبة القيمة المضافة», «محتجز 10% | قبل
+# الضريبة», "Delivery | incl. VAT", "Delivery | (VAT included)".
+SPEAKS_OF_IT = re.compile(
+    r'(?<=\w)\W*(?:\+|\((?=[^)]*(?:شامل|مشمول|(?i:incl|excl)))|(?<!\w)(?:'
+    r'(?:ال)?(?:شامل|مشمول|خاضع|معف)|[متي]تضمن|[تي](?:شمل|خضع)|(?:قبل|بعد|بدون|دون|بلا|غير|مع|خارج|بما)(?!\w)'
+    r'|(?i:inc(?:lu?\w*)?|exc(?:lu?\w*)?|before|after|with(?:out)?|outside|exempt\w*|subject|plus|no[nt]?)(?!\w)))'
+)
+# Saudi Arabia's VAT, in percent.
 VAT_RATE = 15
 AT_ZERO = 'a tax at 0%'
-# How surely a row is the VAT, by what it says and by its account: (one typed Tax; another balance-sheet account; an income
-# or expense account). A shop keeps its VAT on the first. A charge is more often on the other two, and may speak of VAT
-# itself: «رسوم توصيل شاملة ضريبة القيمة المضافة», «محتجز 10% قبل ضريبة القيمة المضافة». 0 is never the VAT.
+# How surely a row is the VAT: by what it says, and by its account (one typed Tax; another balance-sheet account; an
+# income or expense account, where a shop keeps its charges). What says VAT leads; 0 is never the VAT.
 SIGNS = {
-    'VAT at its rate': (11, 10, 9),  # «VAT 15%», or VAT at the rate its items' own templates give
-    'tax at its rate': (11, 9, 3),  # «ضريبة 15%»
-    'VAT at another rate': (11, 3, 3),  # «VAT 5%»
-    'the rate, no name': (10, 7, 0),
-    'VAT, an amount': (11, 5, 3),  # «ضريبة القيمة المضافة» as a web shop's order brings it
-    'tax, an amount': (8, 4, 2),  # «ضريبة»
-    "the items' rates, no name": (6, 5, 0),
-    AT_ZERO: (6, 4, 4),  # the VAT of an exempt sale, unless a row above takes some
-    'tax at another rate': (2, 2, 2),  # «ضريبة البلدية 5%»
-    'no name': (2, 1, 0),
+    'VAT': (10, 10, 8),  # «VAT 15%», «ضريبة 15%», or «ضريبة القيمة المضافة» as a web shop's order brings it: an amount
+    'tax': (9, 7, 4),  # «ضريبة»: an amount
+    'the rate': (9, 6, 1),  # 15%, with no name for it
+    "the items' rates": (9, 5, 1),  # what an item's own template adds, with no name for it
+    'tax at another rate': (4, 4, 4),  # «ضريبة 5%»
+    AT_ZERO: (3, 3, 3),  # the VAT of an exempt sale, unless a row above takes some
+    'no name': (2, 1, 0),  # an amount, or another rate
+    'a charge': (0, 0, 0),
 }
 
 
 def split(rows) -> tuple[list, list]:
-    """(the VAT rows, the other charges). The VAT is the rows most surely so on this document (``sign``), the 0% row
-    beside them, and any other row on their accounts. The rest are charges."""
+    """(the VAT rows, the other charges). The VAT is the rows most surely so on this document (``sign``), whatever else is
+    on their own account, and the 0% rows. The rest are charges."""
     signs = [sign(row) for row in rows]
-    best = max(signs, default=0)
-    accounts = {
-        row.get('account_head') for row, found in zip(rows, signs) if found and (found == best or says(row) == AT_ZERO)
-    }
-    vat = [row for row in rows if row.get('account_head') in accounts]
-    return vat, [row for row in rows if row.get('account_head') not in accounts]
+    best = max(signs, default=0) or None
+    own = {row.get('account_head') for row, found in zip(rows, signs) if found == best and _place(row) < 2} - {None, ''}
+    vat, charges = [], []
+    for row, found in zip(rows, signs):
+        is_vat = found == best or row.get('account_head') in own or says(row) == AT_ZERO
+        (vat if is_vat else charges).append(row)
+    return vat, charges
 
 
 def sign(row) -> int:
     """How surely a row is the VAT (``SIGNS``): the larger, the surer."""
-    head = row.get('account_head')
-    account_type = frappe.get_cached_value('Account', head, 'account_type') if head else None
-    root_type = frappe.get_cached_value('Account', head, 'root_type') if head else None
-    return SIGNS[says(row)][0 if account_type == 'Tax' else 2 if root_type in ('Income', 'Expense') else 1]
+    return SIGNS[says(row)][_place(row)]
 
 
 def says(row) -> str:
-    """What a row says it is: by its words, and by its rate or its amount alone."""
-    name = 'VAT' if SAYS_VAT.search(_words(row)) else 'tax' if SAYS_TAX.search(_words(row)) else ''
-    by_rate, rate = _by_rate(row), flt(row.get('rate'))
-    if not by_rate:
-        return f'{name}, an amount' if name else 'no name'
-    if rate == VAT_RATE:
-        return f'{name} at its rate' if name else 'the rate, no name'
-    if rate:
-        # A rate below nothing is no VAT: it is a retention that speaks of it
-        return 'VAT at another rate' if name == 'VAT' and rate > 0 else 'tax at another rate' if name else 'no name'
-    if flt(row.get('tax_amount')):
-        # A row that an item's template added keeps a rate of 0 here: the rate is on the item
-        return 'VAT at its rate' if name == 'VAT' else 'tax, an amount' if name else "the items' rates, no name"
-    return AT_ZERO if name else 'no name'
+    """What a row says it is (a key of ``SIGNS``): by its name, and by its rate or its amount alone."""
+    name, rate = _name(row), flt(row.get('rate')) if _by_rate(row) else None
+    if rate == 0 and not flt(row.get('tax_amount')):
+        # It takes nothing, so what it speaks of is itself: «مبيعات معفاة من الضريبة»
+        speaks = SAYS_VAT.search(_words(row)) or SAYS_TAX.search(_words(row))
+        return AT_ZERO if name in ('VAT', 'tax') or (speaks and not name) else name or 'no name'
+    if rate and rate < 0:
+        return 'a charge'  # what is held back, though it may speak of the VAT
+    if name == 'tax' and rate:
+        return 'VAT' if rate == VAT_RATE else 'tax at another rate'
+    if name == 'a charge' and rate == VAT_RATE:
+        return 'no name'  # «رسوم 15%» with nothing better beside it: a shop may call its VAT so
+    return name or {VAT_RATE: 'the rate', 0: "the items' rates"}.get(rate, 'no name')
 
 
 def has_a_vat_rate(row) -> bool:
@@ -88,8 +98,32 @@ def amount(row) -> float:
     return flt(row.get('tax_amount') if after is None else after)
 
 
+def _name(row) -> str:
+    """What a row calls itself: 'VAT', 'tax' or 'a charge', or '' where its words do not tell."""
+    own = ' '.join(SPEAKS_OF_IT.split(text, maxsplit=1)[0] for text in _texts(row))
+    if SAYS_VAT.search(own):
+        return 'VAT'
+    if SAYS_TAX.search(own) and not ANOTHER_TAX.search(own):
+        return 'tax'
+    return 'a charge' if A_CHARGE.search(own) else ''
+
+
+def _place(row) -> int:
+    """Where a row's account stands: the column of ``SIGNS``."""
+    head = row.get('account_head')
+    if not head:
+        return 1
+    if frappe.get_cached_value('Account', head, 'account_type') == 'Tax':
+        return 0
+    return 2 if frappe.get_cached_value('Account', head, 'root_type') in ('Income', 'Expense') else 1
+
+
 def _words(row) -> str:
-    return ' '.join(str(row.get(field) or '') for field in ('description', 'account_head'))
+    return ' '.join(_texts(row))
+
+
+def _texts(row) -> list:
+    return [str(row.get(field) or '') for field in ('description', 'account_head')]
 
 
 def _by_rate(row) -> bool:

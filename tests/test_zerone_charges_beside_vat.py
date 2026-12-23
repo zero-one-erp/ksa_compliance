@@ -1,4 +1,4 @@
-"""No bench needed: the Phase 1 QR's VAT total (tag 5) is the invoice's VAT alone, never a delivery or service charge.
+"""No bench needed: the Phase 1 QR's VAT total (tag 5) is the invoice's VAT, without a delivery or service charge.
 
 ERPNext keeps the VAT and every other addition to a bill in one table and one total (`total_taxes_and_charges`). The QR
 stated that total, so a sale with 11.25 of VAT and a delivery charge of 10.00 said 21.25 beside a paper saying 11.25.
@@ -26,7 +26,7 @@ PACKAGE = ROOT / 'ksa_compliance'
 #: The rule and its table of sales. zerone_print holds the same two files (zerone_print/printing/tax_rows.py and
 #: tests/tax_rows_cases.py): change them there in the same round, then write the new digest in the two tests.
 SHARED = ('ksa_compliance/tax_rows.py', 'tests/tax_rows_cases.py')
-DIGEST = '58877f58fb7ff5df16e627501a9c142b4c52d995a592e3369782bd678aa15ced'
+DIGEST = '314b2a6fb05b481976c72a7128c47d7ed0d81a6b683427350e2af6c6487edfcd'
 
 
 class Dict(dict):

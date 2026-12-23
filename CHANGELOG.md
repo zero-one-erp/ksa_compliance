@@ -8,12 +8,13 @@ to a section with the version name.
 
 ## Unreleased Changes
 
-- fix(zatca): **the Phase 1 QR's VAT is the VAT alone, never a delivery or service charge with it** (D-20261223-909,
-  numbered by Hesham, registration pending): ERPNext keeps every addition to a bill in one total, which the QR stated as
-  the VAT, so a sale with 11.25 of VAT and a delivery charge of 10.00 said 21.25. `tax_rows.py` tells the two apart by
-  what a row says, its rate and its account; zerone_print holds the same file for the paper, so release the two
-  together. This app's own two Phase 1 papers print that VAT above their QR; a migrate brings them. An invoice with no
-  charge beside its VAT keeps its QR to the byte. A Phase 2 invoice is not changed: its QR is the signed XML's.
+- fix(zatca): **the Phase 1 QR's VAT leaves out a delivery or service charge** (D-20261223-909, numbered by Hesham,
+  registration pending): ERPNext keeps every addition to a bill in one total, which the QR stated as the VAT, so a sale
+  with 11.25 of VAT and a delivery charge of 10.00 said 21.25. `tax_rows.py` tells the two apart by what a row calls
+  itself, then by its rate and its account; a charge that none of these tells stays in the VAT, as it was. zerone_print
+  holds the same file for the paper, so release the two together. This app's own two Phase 1 papers print that VAT above
+  their QR; a migrate brings them. An invoice whose only row is its VAT keeps its QR to the byte. A Phase 2 invoice is
+  not changed: its QR is the signed XML's.
 
 ## ZerOne 0.61.20 — 2026-12-21
 
