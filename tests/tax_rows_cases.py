@@ -13,9 +13,11 @@ ACCOUNTS = {
     'البلدية - C': ('Tax', 'Liability'),
     'التبغ - C': ('Tax', 'Liability'),
     'Output - C': ('', 'Liability'),
+    'ضريبة القيمة المضافة - C': ('', 'Liability'),
     'Courier dues - C': ('', 'Liability'),
     'Dues - C': ('', 'Liability'),
     'Retention - C': ('', 'Asset'),
+    'Prepaid - C': ('', 'Asset'),
     'Service dues - C': ('Chargeable', 'Liability'),
     'Delivery - C': ('Income Account', 'Income'),
     'Service - C': ('Income Account', 'Income'),
@@ -66,6 +68,10 @@ SERVICE_BEFORE_VAT = row('رسوم خدمة 10% قبل ضريبة القيمة �
 SERVICE_15 = row('رسوم خدمة 15%', 'Service dues - C', 9.0, 15)
 SERVICE_15_BEFORE_TAX = row('رسوم خدمة 15% قبل الضريبة', 'Service dues - C', 9.0, 15)
 SERVICE_15_BEFORE_VAT = row('رسوم خدمة 15% قبل ضريبة القيمة المضافة', 'Service dues - C', 9.0, 15)
+SERVICE_15_AND_TAX = row('رسوم خدمة 15%، الضريبة مشمولة', 'Service dues - C', 9.0, 15)
+SERVICE_TAX_15 = row('ضريبة خدمة 15%', 'Service dues - C', 9.0, 15)
+# The VAT on a delivery of 10.00
+DELIVERY_TAX = row('ضريبة الشحن', 'Duties - C', 1.5)
 RETENTION_BEFORE_VAT = row('محتجز 10% قبل ضريبة القيمة المضافة', 'Retention - C', -7.5, -10)
 TOBACCO = row('رسوم التبغ', 'التبغ - C', 10.0)
 TOBACCO_BY_ITEMS = row('ضريبة التبغ', 'التبغ - C', 20.0, 0)
@@ -75,6 +81,7 @@ MUNICIPAL = row('ضريبة البلدية 5%', 'البلدية - C', 3.75, 5)
 COVER = row('Cover', 'Dues - C', 10.0)
 COVER_15 = row('Cover 15%', 'Dues - C', 9.0, 15)
 CITY_TAX = row('City tax', 'Dues - C', 10.0)
+PACKING_WITH_TAX = row('تغليف شامل الضريبة', 'Duties - C', 10.0)
 
 
 def on(account, tax):
@@ -97,6 +104,14 @@ CASES = [
     ('a tax withheld', [VAT, row('ضريبة الاستقطاع', 'المخرجات 0 - C', -3.75)], -3.75),
     ('VAT that the shop pays itself', [VAT, row('تحمل ضريبة القيمة المضافة', 'Other costs - C', -11.25)], -11.25),
     ('and at its rate', [VAT, row('تحمل ضريبة القيمة المضافة', 'Dues - C', -11.25, -15)], -11.25),
+    (
+        "the VAT on the delivery's total",
+        [row('ضريبة 15%', 'Output - C', 12.75, 15, charge_type='On Previous Row Total'), on('Duties - C', COVER_15)],
+        9,
+    ),
+    ('a tax at another rate', [VAT, row('ضريبة السياحة 10%', 'Dues - C', 7.5, 10)], 7.5),
+    ('the tax in force', [row('الضريبة المعمول بها 15%', 'Output - C', 11.25, 15), on('Duties - C', CITY_TAX)], 10),
+    ('VAT that is kept as an asset', [on('Prepaid - C', VAT_AMOUNT), on('Duties - C', CITY_TAX)], 10),
     ('a fee by rate', [VAT_AMOUNT, row('رسوم بلدية 2.5%', 'Courier dues - C', 1.88, 2.5)], 1.88),
     # What reads as a rate and is none
     ('a fee of 15.00 a piece', [on('Output - C', NO_NAME), {**COVER_15, 'charge_type': 'On Item Quantity'}], 9),
@@ -104,8 +119,9 @@ CASES = [
     # No VAT to pay
     ('a delivery and no row for the VAT', [DELIVERY], 10),
     ("a fee on the courier's account and no row for the VAT", [on('Courier dues - C', DELIVERY)], 10),
-    ('a tax of its own and no row for the VAT', [MUNICIPAL, COURIER], 13.75),
+    ('a tax of its own and no row for the VAT', [on('Courier dues - C', MUNICIPAL), COURIER], 13.75),
     ('a service charge and no row for the VAT', [SERVICE], 7.5),
+    ("a service charge by the items' own templates", [row('رسوم خدمة', 'Dues - C', 10.0, 0)], 10),
     ('a retention and no row for the VAT', [row('ضمان 10%', 'Dues - C', -7.5, -10)], -7.5),
     ('goods that are exempt by name', [row('مبيعات معفاة من الضريبة', 'Output - C', 0.0, 0), COVER], 10),
     ('goods that are exempt from VAT by name', [row('Sales exempt from VAT', 'Output - C', 0.0, 0), COVER], 10),
@@ -114,6 +130,14 @@ CASES = [
         [row('توصيل معفى من الضريبة', 'Courier dues - C', 0.0, 0), on('Courier dues - C', DELIVERY)],
         10,
     ),
+    # Told by its account's name, whatever the description says
+    ('VAT by its account alone', [row('مخرجات 15%', 'ضريبة القيمة المضافة - C', 11.25), VAT_ZERO], 0),
+    (
+        'and beside words that speak of the tax',
+        [row('مبيعات شاملة الضريبة', 'ضريبة القيمة المضافة - C', 11.25), VAT_ZERO],
+        0,
+    ),
+    ('VAT on two lines', [row('القيمة\nالمضافة', 'Output - C', 11.25), VAT_ZERO], 0),
     # A row on the VAT's own account is VAT; an income or expense account is not the VAT's own, nor is that of a 0% row
     ('VAT on the goods and on the delivery', [on('Output - C', TAX), row('On the delivery', 'Output - C', 1.5)], 0),
     ('VAT and freight on one expense account', [on('Other costs - C', VAT), on('Other costs - C', COVER)], 10),
@@ -140,8 +164,46 @@ CASES = [
     ('beside a charge at 0%', [NO_NAME_AMOUNT, row('Cover 0%', 'Dues - C', 0.0, 0)], 0),
     ('15% with no name, on an income account', [on('Sales - C', NO_NAME)], 0),
     ("the items' rates with no name, on an income account", [on('Sales - C', NO_NAME_BY_ITEMS)], 0),
-    ('«رسوم 15%»', [row('رسوم 15%', 'المخرجات - C', 11.25, 15)], 0),
+    ('«رسوم 15%»', [row('رسوم 15%', 'Output - C', 11.25, 15)], 0),
+    ('what the services put out, on a tax account', [row('مخرجات الخدمات', 'المخرجات - C', 11.25)], 0),
+    ("and at the items' rates, beside a fee", [row('Output services', 'المخرجات - C', 11.25, 0), DELIVERY], 10),
     ('but not an amount on an income account', [on('Sales - C', COVER)], 10),
+    # An amount that has no name of its own and speaks of the tax is surer than one that says nothing, or takes nothing
+    (
+        'sales subject to VAT, and exempt ones',
+        [row('المبيعات الخاضعة لضريبة القيمة المضافة', 'المخرجات - C', 11.25), VAT_ZERO],
+        0,
+    ),
+    (
+        'sales subject to the tax, and a service charge',
+        [row('المبيعات الخاضعة للضريبة', 'Output - C', 11.25), SERVICE_15],
+        9,
+    ),
+    ('sales subject to the tax, and packing', [row('المبيعات الخاضعة للضريبة', 'المخرجات - C', 11.25), COVER], 10),
+    ('exempt goods, and packing that speaks of the tax', [VAT_ZERO, on('Dues - C', PACKING_WITH_TAX)], 10),
+    ('packing that speaks of the tax, on an income account', [on('Sales - C', PACKING_WITH_TAX)], 10),
+    (
+        'sales subject to the tax, and a fee on the account of the exempt ones',
+        [row('المبيعات الخاضعة للضريبة', 'المخرجات - C', 11.25), TAX_ZERO, on('المخرجات 0 - C', COVER)],
+        10,
+    ),
+    ('packing by rate that speaks of it', [VAT_ZERO, row('تغليف 10% شامل الضريبة', 'Duties - C', 7.5, 10)], 7.5),
+    # What names a charge and a tax may be either: VAT where nothing is surer, but not where a shop keeps its charges
+    ('a tax on the goods and one on the delivery', [TAX_AMOUNT, DELIVERY_TAX], 0),
+    ('the same on two other liabilities', [on('Output - C', TAX_AMOUNT), on('Dues - C', DELIVERY_TAX)], 0),
+    ('a tax on the delivery, and exempt goods', [on('Output - C', DELIVERY_TAX), VAT_ZERO], 0),
+    (
+        'exempt goods, and a delivery that says a tax',
+        [VAT_ZERO, row('Delivery, tax included', 'Delivery - C', 10.0)],
+        10,
+    ),
+    ('exempt goods, and a service tax at 10%', [VAT_ZERO, row('ضريبة خدمة 10%', 'Service dues - C', 7.5, 10)], 7.5),
+    ('a tax on the services at 0%', [on('Sales - C', VAT), row('ضريبة الخدمات 0%', 'المخرجات 0 - C', 0.0, 0)], 0),
+    # And the least of them is surer than a charge on a tax account
+    ('an amount with no name, and a tobacco fee', [on('Output - C', NO_NAME_AMOUNT), TOBACCO], 10),
+    ('15% with no name on an income account, and a tobacco fee', [on('Sales - C', NO_NAME), TOBACCO], 10),
+    ('a tax on the delivery there, and a tobacco fee', [on('Sales - C', DELIVERY_TAX), TOBACCO], 10),
+    ("the items' rates there, and a tobacco fee", [on('Sales - C', NO_NAME_BY_ITEMS), TOBACCO], 10),
 ]
 
 
@@ -182,6 +244,13 @@ CASES += [
     for second in (on('Duties - C', second) for second in seconds)
 ]
 
+#: Beside a charge that says a tax too: what says VAT is surer
+CASES += [
+    (f'{title(vat)} / {title(charge)}, which is said to be both', [vat, charge], charge['tax_amount'])
+    for vat in (*SAY_SO, *(on('Output - C', vat) for vat in SAY_SO))
+    for charge in (SERVICE_15_AND_TAX, SERVICE_TAX_15, on('Duties - C', SERVICE_TAX_15))
+]
+
 #: Beside a charge whose name the rule does not know: the surer the VAT, the more it is told from
 CASES += [
     (f'{title(vat)} / {title(charge)}, a name of its own', [vat, charge], charge['tax_amount'])
@@ -198,6 +267,8 @@ CASES += [
             )
         ),
         (on('Other costs - C', VAT_AMOUNT), CITY_TAX),
+        (on('Other costs - C', TAX_AMOUNT), PACKING_WITH_TAX),
+        *((on(account, TAX_5), PACKING_WITH_TAX) for account in ('المخرجات - C', 'Output - C', 'Sales - C')),
         (on('Output - C', TAX_AMOUNT), COVER_15),
         (on('Output - C', NO_NAME), row('Cover', 'Dues - C', 20.0, 0)),
         (on('Output - C', NO_NAME_BY_ITEMS), row('City tax 5%', 'Dues - C', 3.75, 5)),
@@ -219,7 +290,8 @@ def names(text):
 #: What a row may be called. One that says VAT or tax is surer than 15% with no name, so these are VAT. In the last three
 #: lines, what it says of the tax comes after its own name, or is its only name
 IS_VAT = """
-القيمه المضافه | قيمة مضافة | ضريبه | ضرائب | ض.ق.م | ض ق م | Value-added | value added | OutputVAT | vat_15 | Tax | Taxes
+القيمه المضافه | قيمة مضافة | ضريبه | ضرائب | الرسوم الضريبية | المبلغ الضريبي | ضريبة الشحن | ض.ق.م | ض ق م | ض.ق.م15%
+V.A.T. 15% | Value-added | value added | OutputVAT | OutputVat | vat_15 | Tax | Taxes | VAT on delivery | VAT on tobacco
 ضريبة القيمة المضافة على المبيعات الخاضعة للضريبة | ضريبة القيمة المضافة على رسوم التوصيل | VAT (included) | Incl. VAT
 رسوم ضريبة القيمة المضافة | شامل ضريبة القيمة المضافة | مبيعات معدات ضريبة القيمة المضافة | Main Northern VAT
 مجمع ضريبة القيمة المضافة | Output (VAT 15%)
@@ -235,19 +307,21 @@ SPEAKS_OF_IT = """
 تغليف شامل ضريبة القيمة المضافة | تغليف الهدايا الشامل للضريبة | تغليف مشمول الضريبة | تغليف متضمن الضريبة | تغليف يشمل الضريبة
 تغليف (الضريبة مشمولة) | تغليف (الضريبة شاملة) | تغليف خاضع للضريبة | تغليف يخضع للضريبة | تغليف معفى من الضريبة
 تغليف قبل الضريبة | تغليف بعد الضريبة | تغليف بدون ضريبة | تغليف دون ضريبة | تغليف بلا ضريبة | تغليف غير محمل بالضريبة
-تغليف مع الضريبة | تغليف خارج نطاق الضريبة | تغليف بما فيه الضريبة | تغليف + ضريبة
+تغليف مع الضريبة | تغليف خارج نطاق الضريبة | تغليف بما فيه الضريبة | تغليف + ضريبة | تغليف زائد الضريبة
+تغليف عدا الضريبة | تغليف باستثناء الضريبة | تغليف بخلاف الضريبة | تغليف ويخضع للضريبة
 Packing inc VAT | Packing incl. VAT | PACKING INCL. VAT | Packing including VAT | Packing (VAT included) | Packing with VAT
-Packing exc VAT | Packing excl. VAT | Packing excluding VAT | Packing (VAT excl.) | Packing without VAT | Packing plus VAT
+Packing ex VAT | Packing exc VAT | Packing excl. VAT | Packing excluding VAT | Packing (VAT excl.) | Packing without VAT
 Packing before VAT | Packing after VAT | Packing outside VAT | Packing exempt from VAT | Packing exempted from VAT
-Packing subject to VAT | Packing (no VAT) | Packing not under VAT | Packing, non-VAT
+Packing subject to VAT | Packing (no VAT) | Packing not under VAT | Packing, non-VAT | Packing plus VAT
 """
 CASES += [(f'«{name}» speaks of it', [TAX_AMOUNT, row(name, 'Duties - C', 10.0)], 10) for name in names(SPEAKS_OF_IT)]
-#: These are a charge or another tax, also on an account typed Tax and with no VAT on the sale
+#: These are a charge or another tax, also with no VAT on the sale
 IS_A_CHARGE = """
-رسوم إدارية | رسم إضافي | خدمة الطاولة | توصيل | شحن | محتجز | Service | Charges | Delivery | Shipping | Freight | Courier
-Retention | Fee | Fees | ضريبة التبغ | ضريبة الدخان | ضريبة الشيشة | ضريبة المعسل | ضريبة انتقائية | ضريبة البلدية
-ضريبة الاستقطاع | ضريبة جمركية | ضريبة التصرفات العقارية | Tobacco tax | Shisha tax | Excise tax | Selective tax
-Municipality tax | Withholding tax | Customs tax
+رسوم إدارية | رسم إضافي | خدمة الطاولة | توصيل | تكلفة الشحن | عمولة | أتعاب | اتعاب | محتجز | Service | Charges | Delivery
+Shipping | Freight | Courier | Commission | Retention | Fee | Fees
+ضريبة التبغ | ضريبة الدخان | ضريبة الشيشة | ضريبة المعسل | ضريبة انتقائية | ضريبة إنتقائية | ضريبة البلدية
+ضريبة الاستقطاع | ضريبة إستقطاع | ضريبة جمركية | ضريبة التصرفات العقارية | Tobacco tax | Shisha tax | Excise tax
+Selective tax | Municipality tax | Withholding tax | Customs tax
 """
-CASES += [(f'«{name}» is a charge', [row(name, 'Duties - C', 10.0)], 10) for name in names(IS_A_CHARGE)]
-CASES += [('«Coffee» is no fee', [row('Coffee', 'المخرجات - C', 11.25)], 0)]
+CASES += [(f'«{name}» is a charge', [row(name, 'Dues - C', 10.0)], 10) for name in names(IS_A_CHARGE)]
+CASES += [('«Coffee» is no fee', [row('Coffee', 'Output - C', 11.25)], 0)]
