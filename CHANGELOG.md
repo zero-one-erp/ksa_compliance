@@ -12,8 +12,8 @@ to a section with the version name.
   numbered by Hesham, registration pending): ERPNext keeps every addition to a bill in one total, which the QR stated as
   the VAT, so a sale with 11.25 of VAT and a delivery charge of 10.00 said 21.25. `tax_rows.py` tells the two apart by
   what a row says, its rate and its account; zerone_print holds the same file for the paper, so release the two
-  together. An invoice with no charge beside its VAT keeps its QR to the byte. A Phase 2 invoice is not changed: its QR
-  is the signed XML's.
+  together. This app's own two Phase 1 papers print that VAT above their QR; a migrate brings them. An invoice with no
+  charge beside its VAT keeps its QR to the byte. A Phase 2 invoice is not changed: its QR is the signed XML's.
 
 ## ZerOne 0.61.20 — 2026-12-21
 

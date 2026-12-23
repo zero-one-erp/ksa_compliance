@@ -81,13 +81,19 @@ def _get_qr_inputs(invoice_name: str) -> list | None:
     time = invoice_doc.posting_time
     timestamp = _format_date(invoice_doc.posting_date, time)
     grand_total = invoice_doc.grand_total
-    # Tag 5 is the VAT alone; ERPNext's total also holds a delivery or service charge
-    total_vat = invoice_doc.total_taxes_and_charges
-    charges = charges_beside_vat(invoice_doc)
-    if charges:
-        total_vat = flt(total_vat - charges, invoice_doc.precision('total_taxes_and_charges'))
     # returned values should be ordered based on ZATCA Qr Specifications
-    return [seller_name, seller_vat_reg_no, timestamp, grand_total, total_vat]
+    return [seller_name, seller_vat_reg_no, timestamp, grand_total, get_zatca_phase_1_vat(invoice_doc)]
+
+
+def get_zatca_phase_1_vat(invoice: SalesInvoice | POSInvoice) -> float:
+    """The invoice's VAT alone, for tag 5 of its Phase 1 QR and for the paper that QR is printed on: ERPNext's total also
+    holds a delivery or service charge."""
+    total = invoice.total_taxes_and_charges
+    charges = charges_beside_vat(invoice)
+    if not charges:
+        return total
+    # `or 0.0`: where the charges are all of it, what is left can round to -0.0, and the QR would say so
+    return flt(total - charges, invoice.precision('total_taxes_and_charges')) or 0.0
 
 
 def _generate_decoded_string(values: list) -> str:

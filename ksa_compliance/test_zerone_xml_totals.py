@@ -8,6 +8,7 @@ ZATCA rejects such an invoice. Checked with the SDK's own rule sheets in the bac
 The Frappe runner supplies the connection; all test records are explicit and rolled back.
 """
 
+import json
 import re
 import uuid
 from unittest import TestCase, mock
@@ -203,3 +204,10 @@ class TestRestaurantBillXml(ZeroneSiteTestCase):
                         'type_of_transaction': 'Both', 'status': 'Active'}).insert(ignore_permissions=True)
         _seller, _number, _time, total, vat = jinja._get_qr_inputs(invoice.name)
         self.assertEqual((invoice.total_taxes_and_charges, total, vat), (16.78, 62.0, 6.78))
+        # The app's own two papers print that VAT above that QR
+        for paper in ('zatca_phase_1_print_format', 'zatca_phase_1_print_format___pos_invoice'):
+            path = frappe.get_app_path('ksa_compliance', 'ksa_compliance', 'print_format', paper, f'{paper}.json')
+            with self.subTest(paper), open(path, encoding='utf-8') as file:
+                html = frappe.render_template(json.load(file)['html'], {'doc': invoice})
+                figures = re.findall(r'<p>[^<\d]*([\d.]+)[^<\d]*</p>\s*</td>\s*</tr>', html)
+                self.assertEqual(figures[-2:], ['6.78', '62.00'])

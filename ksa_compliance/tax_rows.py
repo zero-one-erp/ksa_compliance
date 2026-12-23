@@ -21,7 +21,22 @@ SAYS_VAT = re.compile(
 SAYS_TAX = re.compile(r'ضريب[ةه]|ضرائب|(?i:(?<![a-z])tax(?:es)?(?![a-z]))')
 # Saudi Arabia's VAT, in percent. A row at another rate is the VAT by its words alone.
 VAT_RATE = 15
-AT_ZERO = 3
+AT_ZERO = 'a tax at 0%'
+# How surely a row is the VAT, by what it says and by its account: (a tax account, where ERPNext's own form looks for a tax;
+# another balance-sheet account; an income or expense account). A charge is kept on the last two, and often speaks of VAT
+# itself: «رسوم توصيل شاملة ضريبة القيمة المضافة», «محتجز 10% قبل ضريبة القيمة المضافة». 0 is never the VAT.
+SIGNS = {
+    'VAT at its rate': (11, 10, 9),  # «VAT 15%», or VAT at the rate its items' own templates give
+    'tax at its rate': (11, 9, 3),  # «ضريبة 15%»
+    'VAT at another rate': (11, 3, 3),  # «VAT 5%»
+    'the rate, no name': (10, 7, 0),
+    'VAT, an amount': (11, 5, 3),  # «ضريبة القيمة المضافة» as a web shop's order brings it
+    'tax, an amount': (8, 4, 2),  # «ضريبة»
+    "the items' rates, no name": (6, 5, 0),
+    AT_ZERO: (6, 4, 4),  # the VAT of an exempt sale, unless a row above takes some
+    'tax at another rate': (2, 2, 2),  # «ضريبة البلدية 5%»
+    'no name': (2, 1, 0),
+}
 
 
 def split(rows) -> tuple[list, list]:
@@ -29,42 +44,36 @@ def split(rows) -> tuple[list, list]:
     beside them, and any other row on their accounts. The rest are charges."""
     signs = [sign(row) for row in rows]
     best = max(signs, default=0)
-    accounts = {row.get('account_head') for row, found in zip(rows, signs) if found and found in (best, AT_ZERO)}
+    accounts = {
+        row.get('account_head') for row, found in zip(rows, signs) if found and (found == best or says(row) == AT_ZERO)
+    }
     vat = [row for row in rows if row.get('account_head') in accounts]
     return vat, [row for row in rows if row.get('account_head') not in accounts]
 
 
 def sign(row) -> int:
-    """How surely a row is the VAT:
-
-    6: it names the tax at its rate: «VAT 15%», «ضريبة 15%», or VAT at the rate an item's own template gives;
-    5: it says VAT with an amount alone, or has the VAT's rate and no name for it;
-    4: it says «ضريبة» with an amount alone; or it says VAT on a charge's own account (an income or expense account),
-       where a delivery that «includes VAT» says so too;
-    3: it names the tax at 0% and takes nothing: the VAT of an exempt sale, unless a row above takes some;
-    2: it says «ضريبة» at another rate or on a charge's own account, or only its account says so: a tax account;
-    1: nothing says so;
-    0: nothing says so, and it is on a charge's own account.
-    """
+    """How surely a row is the VAT (``SIGNS``): the larger, the surer."""
     head = row.get('account_head')
     account_type = frappe.get_cached_value('Account', head, 'account_type') if head else None
     root_type = frappe.get_cached_value('Account', head, 'root_type') if head else None
-    says_vat, says_tax = SAYS_VAT.search(_words(row)), SAYS_TAX.search(_words(row))
-    by_rate = _by_rate(row)
-    rate = flt(row.get('rate')) if by_rate else 0
-    # A row that an item's template added keeps a rate of 0 here: the rate is on the item
-    by_items = by_rate and not rate and bool(flt(row.get('tax_amount')))
-    if root_type in ('Income', 'Expense') and account_type != 'Tax':
-        return 4 if says_vat or (says_tax and rate == VAT_RATE) else 2 if says_tax else 0
-    if by_rate and not rate and not by_items and (says_vat or says_tax):
-        return AT_ZERO
-    if (says_vat and by_rate) or (says_tax and rate == VAT_RATE):
-        return 6
-    if says_vat or rate == VAT_RATE or by_items:
-        return 5
-    if says_tax and not by_rate:
-        return 4
-    return 2 if says_tax or account_type == 'Tax' else 1
+    return SIGNS[says(row)][0 if account_type == 'Tax' else 2 if root_type in ('Income', 'Expense') else 1]
+
+
+def says(row) -> str:
+    """What a row says it is: by its words, and by its rate or its amount alone."""
+    name = 'VAT' if SAYS_VAT.search(_words(row)) else 'tax' if SAYS_TAX.search(_words(row)) else ''
+    by_rate, rate = _by_rate(row), flt(row.get('rate'))
+    if not by_rate:
+        return f'{name}, an amount' if name else 'no name'
+    if rate == VAT_RATE:
+        return f'{name} at its rate' if name else 'the rate, no name'
+    if rate:
+        # A rate below nothing is no VAT: it is a retention that speaks of it
+        return 'VAT at another rate' if name == 'VAT' and rate > 0 else 'tax at another rate' if name else 'no name'
+    if flt(row.get('tax_amount')):
+        # A row that an item's template added keeps a rate of 0 here: the rate is on the item
+        return 'VAT at its rate' if name == 'VAT' else 'tax, an amount' if name else "the items' rates, no name"
+    return AT_ZERO if name else 'no name'
 
 
 def has_a_vat_rate(row) -> bool:

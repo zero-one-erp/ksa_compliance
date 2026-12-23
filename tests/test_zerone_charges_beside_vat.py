@@ -9,6 +9,7 @@ sale on a real site is in ksa_compliance/test_zerone_xml_totals.py.
 
 import hashlib
 import importlib
+import json
 import logging
 import sys
 import unittest
@@ -25,7 +26,7 @@ PACKAGE = ROOT / 'ksa_compliance'
 #: The rule and its table of sales. zerone_print holds the same two files (zerone_print/printing/tax_rows.py and
 #: tests/tax_rows_cases.py): change them there in the same round, then write the new digest in the two tests.
 SHARED = ('ksa_compliance/tax_rows.py', 'tests/tax_rows_cases.py')
-DIGEST = '7d3f7a61f8fc57f16f096745aa186f783e8f09423db11384bd68d77583ee07d0'
+DIGEST = 'e15a6cb8d5e82cc827171253609f412c5d4904bc98eca81ab688b7eb19017cb9'
 
 
 class Dict(dict):
@@ -140,11 +141,26 @@ class TestTheQr(ChargesCase):
         fields = self.qr(invoice(row('KSA VAT 15%', 'VAT 15% - C', 0.3, 15), DELIVERY, net=2.0))
         self.assertEqual(fields[5], '0.3')
 
+    def test_nothing_but_charges_leaves_no_vat_and_no_minus(self):
+        # 3.3 - (1.1 + 2.2) is less than nothing in binary, and would print as -0.0
+        fields = self.qr(invoice(row('رسوم توصيل', 'Delivery - C', 1.1), row('رسوم خدمة', 'Service - C', 2.2)))
+        self.assertEqual(fields[5], '0.0')
+
     def test_a_sale_without_a_charge_keeps_its_qr_to_the_byte(self):
         sale = invoice(VAT)
         fields = {1: 'C', 2: '300000000000003', 3: '2026-12-23T18:00:00', 4: '86.25', 5: '11.25'}
         self.assertEqual(self.qr(sale), fields)
         self.assertIs(self.jinja._get_qr_inputs(sale.name)[4], sale.total_taxes_and_charges)
+
+    def test_the_papers_that_carry_the_qr_print_its_vat(self):
+        papers = [json.loads(path.read_text(encoding='utf-8'))['html'] for path in PACKAGE.glob('**/print_format/*/*.json')]
+        papers = [html for html in papers if 'get_zatca_phase_1_qr_for_invoice(' in html]
+        self.assertEqual(len(papers), 2)
+        for html in papers:
+            self.assertIn('fmt_money(get_zatca_phase_1_vat(doc) | abs', html)
+            self.assertNotIn('total_taxes_and_charges', html)
+        hooks = (PACKAGE / 'hooks.py').read_text(encoding='utf-8')
+        self.assertIn("'ksa_compliance.jinja.get_zatca_phase_1_vat'", hooks)
 
 
 if __name__ == '__main__':
