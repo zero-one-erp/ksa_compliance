@@ -1,12 +1,10 @@
-import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Literal, List
 import frappe
 from frappe import _
-from frappe.utils import flt
 
-from ksa_compliance import logger
+from ksa_compliance import logger, tax_rows
 
 
 class InvoiceMode(Enum):
@@ -88,44 +86,10 @@ def get_zatca_discount_reason_for_allowance(name: str | None, reference: str = '
     return found
 
 
-# A tax row that says it is VAT, in its description or its account's name. Whole words: «Private delivery» holds «vat».
-VAT_NAME = re.compile(r'(?<![a-z])vat(?![a-z])|value[ -]added|قيم[ةه]\s+(?:ال)?مضاف[ةه]', re.IGNORECASE)
-TAX_WORD = re.compile(r'ضريب[ةه]')
-
-
-def _vat_sign(row) -> int:
-    """How surely a tax row is VAT: 3 it says so; 2 it says «ضريبة», has a rate or sits on a tax account; 1 nothing
-    says so. On an income or expense account, which is a charge's own, 1 for either of the first two and else 0."""
-    head = row.get('account_head')
-    account_type = frappe.get_cached_value('Account', head, 'account_type') if head else None
-    root_type = frappe.get_cached_value('Account', head, 'root_type') if head else None
-    text = f'{row.get("description") or ""} {head or ""}'
-    if VAT_NAME.search(text):
-        sign = 3
-    elif account_type == 'Tax' or flt(row.get('rate')) or TAX_WORD.search(text):
-        sign = 2
-    else:
-        sign = 1
-    is_charge_account = root_type in ('Income', 'Expense') and account_type != 'Tax'
-    return min(sign, 2) - 1 if is_charge_account else sign
-
-
 def charges_beside_vat(doc) -> float:
-    """What the invoice's taxes and charges hold beside its VAT, in its own currency: a delivery or a service charge.
+    """What the invoice's taxes and charges hold beside its VAT, in its own currency: a delivery, a service charge, a fee.
 
-    ERPNext keeps every addition to a bill in one table and one total, so a sale with 11.25 of VAT and a delivery
-    charge of 10.00 has a `total_taxes_and_charges` of 21.25. The VAT is the rows with the strongest sign of it on this
-    invoice (`_vat_sign`), with any other row on their accounts; the rest are charges. zerone_print splits a paper's
-    totals by the same rule (printing/view.py `split_taxes`): keep the two the same, so that the QR code and the paper
-    it is printed on say one VAT.
+    ERPNext adds them all up into `total_taxes_and_charges`. zerone_print splits a paper's totals by the same rule
+    (`tax_rows`), so that the QR code and the paper it is printed on say one VAT.
     """
-    rows = doc.get('taxes') or []
-    signs = [_vat_sign(row) for row in rows]
-    best = max(signs, default=0)
-    accounts = {row.get('account_head') for row, sign in zip(rows, signs) if sign and sign == best}
-    charges = 0.0
-    for row in rows:
-        if row.get('account_head') not in accounts:
-            after = row.get('tax_amount_after_discount_amount')
-            charges += flt(row.get('tax_amount') if after is None else after)
-    return charges
+    return sum(tax_rows.amount(row) for row in tax_rows.split(doc.get('taxes') or [])[1])

@@ -2,9 +2,12 @@
 
 ERPNext keeps the VAT and every other addition to a bill in one table and one total (`total_taxes_and_charges`). The QR
 stated that total, so a sale with 11.25 of VAT and a delivery charge of 10.00 said 21.25 beside a paper saying 11.25.
-The real `invoice.py` and `jinja.py` run here over a small stand-in for Frappe and ERPNext (the standard library only);
-the same sale on a real site is in ksa_compliance/test_zerone_xml_totals.py.
+The rule is `tax_rows.py`, which zerone_print holds too, for the paper the QR is printed on. The real `invoice.py`,
+`tax_rows.py` and `jinja.py` run here over a small stand-in for Frappe and ERPNext (the standard library only); the same
+sale on a real site is in ksa_compliance/test_zerone_xml_totals.py.
 """
+
+import hashlib
 import importlib
 import logging
 import sys
@@ -14,18 +17,15 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
 
-PACKAGE = Path(__file__).resolve().parents[1] / 'ksa_compliance'
-#: The accounts of the sales below: (account type, root type), as ERPNext's chart keeps them.
-ACCOUNTS = {
-    'VAT 15% - C': ('Tax', 'Liability'),
-    'ضريبة المخرجات - C': ('Tax', 'Liability'),
-    'Tobacco fee due - C': ('Tax', 'Liability'),
-    'Output 15% - C': ('', 'Liability'),
-    'Courier dues - C': ('', 'Liability'),
-    'Delivery - C': ('Income Account', 'Income'),
-    'Freight - C': ('Chargeable', 'Expense'),
-    'VAT booked as an expense - C': ('', 'Expense'),
-}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tax_rows_cases import ACCOUNTS, CASES, DELIVERY, VAT, row
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / 'ksa_compliance'
+#: The rule and its table of sales. zerone_print holds the same two files (zerone_print/printing/tax_rows.py and
+#: tests/tax_rows_cases.py): change them there in the same round, then write the new digest in the two tests.
+SHARED = ('ksa_compliance/tax_rows.py', 'tests/tax_rows_cases.py')
+DIGEST = '7d3f7a61f8fc57f16f096745aa186f783e8f09423db11384bd68d77583ee07d0'
 
 
 class Dict(dict):
@@ -37,25 +37,17 @@ def flt(value, precision=None):
     return value if precision is None else round(value, precision)
 
 
-def row(description, account, amount, rate=0, **over):
-    charge_type = 'On Net Total' if rate else 'Actual'
-    return Dict({'description': description, 'account_head': account, 'rate': rate, 'charge_type': charge_type,
-                 'tax_amount': amount, 'tax_amount_after_discount_amount': amount, **over})
-
-
-VAT = row('KSA VAT 15%', 'VAT 15% - C', 11.25, 15)
-DELIVERY = row('رسوم توصيل', 'Delivery - C', 10.0)
-
-
 class Invoice(Dict):
     def precision(self, field):
         return 2
 
 
 def invoice(*taxes, net=75.0, **over):
-    total = round(sum(tax.tax_amount_after_discount_amount for tax in taxes), 2)
+    taxes = [Dict(tax, name=f'T-{n}') for n, tax in enumerate(taxes, 1)]
+    left = [tax.tax_amount_after_discount_amount for tax in taxes]
+    total = round(sum(tax.tax_amount if after is None else after for tax, after in zip(taxes, left)), 2)
     return Invoice({'doctype': 'Sales Invoice', 'name': 'SINV-1', 'company': 'C', 'posting_date': '2026-12-23',
-                    'posting_time': '18:00:00', 'taxes': list(taxes), 'total_taxes_and_charges': total,
+                    'posting_time': '18:00:00', 'taxes': taxes, 'total_taxes_and_charges': total,
                     'grand_total': round(net + total, 2), **over})
 
 
@@ -101,7 +93,7 @@ class ChargesCase(unittest.TestCase):
         patcher = mock.patch.dict(sys.modules, modules)
         patcher.start()
         self.addCleanup(patcher.stop)
-        for name in ('ksa_compliance.invoice', 'ksa_compliance.jinja'):
+        for name in ('ksa_compliance.tax_rows', 'ksa_compliance.invoice', 'ksa_compliance.jinja'):
             sys.modules.pop(name, None)
         self.rule = importlib.import_module('ksa_compliance.invoice')
         self.jinja = importlib.import_module('ksa_compliance.jinja')
@@ -118,48 +110,19 @@ class ChargesCase(unittest.TestCase):
 
 
 class TestTheRule(ChargesCase):
-    def test_what_is_a_charge_and_what_is_vat(self):
-        beside = [
-            ('a delivery charge', [VAT, DELIVERY], 10),
-            ('a delivery charge that is itself taxed', [DELIVERY, row('KSA VAT 15%', 'VAT 15% - C', 12.75, 15,
-                                                                     charge_type='On Previous Row Total')], 10),
-            ('VAT that only says «ضريبة»', [row('ضريبة 15%', 'ضريبة المخرجات - C', 11.25, 15), DELIVERY], 10),
-            ('VAT known by its rate alone', [row('Output', 'Output 15% - C', 11.25, 15), DELIVERY], 10),
-            ('a delivery charge and no VAT row', [DELIVERY], 10),
-            ('freight on an expense account', [VAT, row('Freight', 'Freight - C', 10.0)], 10),
-            ('a charge that says it includes VAT',
-             [VAT, row('رسوم توصيل شاملة ضريبة القيمة المضافة', 'Delivery - C', 10.0)], 10),
-            ('a charge with the letters «vat»', [VAT, row('Private courier', 'Courier dues - C', 10.0)], 10),
-            ('a service charge by rate', [row('رسوم خدمة 10%', 'Delivery - C', 7.5, 10), VAT], 7.5),
-            ('a fee on a tax account of its own', [VAT, row('رسوم التبغ', 'Tobacco fee due - C', 10.0)], 10),
-            ('two charges', [VAT, DELIVERY, row('Freight', 'Freight - C', 2.5)], 12.5),
-        ]
-        for name, taxes, expected in beside:
+    def test_what_is_a_charge_on_each_sale_and_what_its_qr_says(self):
+        for name, taxes, beside in CASES:
             with self.subTest(name):
-                self.assertEqual(self.rule.charges_beside_vat(invoice(*taxes)), expected)
+                sale = invoice(*taxes)
+                self.assertEqual(self.rule.charges_beside_vat(sale), beside)
+                self.assertEqual(float(self.qr(sale)[5]), round(sale.total_taxes_and_charges - beside, 2))
 
-    def test_an_invoice_whose_rows_are_all_vat_holds_no_charge(self):
-        alone = [
-            ('the standard row', [VAT]),
-            ('no row at all', []),
-            ('an exempt sale', [row('KSA VAT 0%', 'VAT 15% - C', 0.0)]),
-            ('VAT on the goods and on the delivery, on one account',
-             [VAT, row('ضريبة التوصيل', 'VAT 15% - C', 1.5, 15)]),
-            ('ه for ة', [row('ضريبة القيمه المضافه', 'Output 15% - C', 11.25, 15)]),
-            # Nothing says these three are VAT as it should; nothing else on the invoice is, so they stay as they were.
-            ('VAT set up on an expense account', [row('VAT 15%', 'VAT booked as an expense - C', 11.25, 15)]),
-            ('an amount with no name for it', [row('Output', 'Output 15% - C', 11.25)]),
-            ('a service charge by rate, alone', [row('رسوم خدمة 10%', 'Delivery - C', 7.5, 10)]),
-        ]
-        for name, taxes in alone:
-            with self.subTest(name):
-                self.assertEqual(self.rule.charges_beside_vat(invoice(*taxes)), 0)
+    def test_a_document_read_without_its_rows_holds_no_charge(self):
+        self.assertEqual(self.rule.charges_beside_vat({'total_taxes_and_charges': 11.25}), 0)
 
-    def test_a_charge_counts_after_the_discount_even_when_that_leaves_nothing(self):
-        free = row('رسوم توصيل', 'Delivery - C', 10.0, tax_amount_after_discount_amount=0.0)
-        self.assertEqual(self.rule.charges_beside_vat(invoice(VAT, free)), 0)
-        old = row('رسوم توصيل', 'Delivery - C', 10.0, tax_amount_after_discount_amount=None)
-        self.assertEqual(self.rule.charges_beside_vat(Dict(taxes=[VAT, old])), 10)
+    def test_the_rule_and_its_table_are_the_same_in_zerone_print(self):
+        both = b''.join((ROOT / path).read_bytes().replace(b'\r\n', b'\n') for path in SHARED)
+        self.assertEqual(hashlib.sha256(both).hexdigest(), DIGEST, 'change zerone_print too: see SHARED above')
 
 
 class TestTheQr(ChargesCase):
