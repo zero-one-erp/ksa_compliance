@@ -8,6 +8,11 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+- fix(zatca): **the Phase 1 QR's VAT is the VAT alone, never a delivery or service charge with it** (D-20261223-909,
+  numbered by Hesham, registration pending): ERPNext keeps every addition to a bill in one total, which the QR stated as
+  the VAT, so a sale with 11.25 of VAT and a delivery charge of 10.00 said 21.25. An invoice with no charge beside its
+  VAT keeps its QR to the byte. A Phase 2 invoice is not changed: its QR is the signed XML's.
+
 ## ZerOne 0.61.20 — 2026-12-21
 
 For ZerOne 0.5.13. A migrate adds the cleared-copy fields on Sales Invoice Additional Fields and runs two patches:

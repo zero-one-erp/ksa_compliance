@@ -68,13 +68,9 @@ class TestRestaurantBillXml(ZeroneSiteTestCase):
                             'year_end_date': today.replace(month=12, day=31)}).insert(ignore_permissions=True)
         return company
 
-    def xml_for(self, prices):
-        from ksa_compliance.generate_xml import generate_xml_file
-        from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields import (
-            sales_invoice_additional_fields as siaf_module,
-        )
-        from ksa_compliance.output_models.e_invoice_output_model import Einvoice
-
+    def invoice_for(self, prices, delivery=0):
+        """(a saved draft of a sale at `prices`, VAT included, with a `delivery` charge that is no VAT; the company's
+        unsaved ZATCA settings)."""
         token = '_ZERONE-' + uuid.uuid4().hex[:12]
         company = self.saudi_company(token)
         category = frappe.get_doc({'doctype': 'Tax Category', 'title': token,
@@ -115,9 +111,6 @@ class TestRestaurantBillXml(ZeroneSiteTestCase):
                          'company_category': 'Restaurant', 'status': 'Active', 'fatoora_server': 'Sandbox',
                          'tax_rate': 15, 'zatca_tax_category': 'Standard rate', 'cli_setup': 'Manual'})
         # The unsigned renderer gets this in-memory test settings document. Existing settings stay untouched.
-        from ksa_compliance.ksa_compliance.doctype.zatca_business_settings.zatca_business_settings import (
-            ZATCABusinessSettings,
-        )
         settings.name = token
         settings.enable_zatca_integration = 0
         group = frappe.get_doc({'doctype': 'Item Group', 'item_group_name': token,
@@ -140,8 +133,24 @@ class TestRestaurantBillXml(ZeroneSiteTestCase):
                                   'plc_conversion_rate': 1, 'ignore_pricing_rule': 1, 'disable_rounded_total': 1})
         invoice.set_missing_values()
         invoice.set_taxes()
+        if delivery:
+            income = frappe.db.get_value('Company', company, 'default_income_account')
+            invoice.append('taxes', {'charge_type': 'Actual', 'account_head': income, 'description': 'Delivery',
+                                     'tax_amount': delivery})
         invoice.insert(ignore_permissions=True)
+        return invoice, settings
 
+    def xml_for(self, prices):
+        from ksa_compliance.generate_xml import generate_xml_file
+        from ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields import (
+            sales_invoice_additional_fields as siaf_module,
+        )
+        from ksa_compliance.ksa_compliance.doctype.zatca_business_settings.zatca_business_settings import (
+            ZATCABusinessSettings,
+        )
+        from ksa_compliance.output_models.e_invoice_output_model import Einvoice
+
+        invoice, settings = self.invoice_for(prices)
         siaf = frappe.new_doc('Sales Invoice Additional Fields')
         siaf.sales_invoice, siaf.invoice_doctype = invoice.name, 'Sales Invoice'
         siaf.uuid, siaf.tax_currency, siaf.invoice_counter, siaf.previous_invoice_hash = str(uuid.uuid4()), 'SAR', 1, 'x'
@@ -182,3 +191,15 @@ class TestRestaurantBillXml(ZeroneSiteTestCase):
         self.assertEqual(amount, 2.78)
         self.assertAlmostEqual(base, 32 / 1.15, delta=0.011)
         self.assertEqual(round(base - amount, 2), net_price)
+
+    def test_the_phase_1_qr_states_the_vat_without_a_delivery_charge(self):
+        # ERPNext's own figures: 52 with 6.78 of VAT in it, and 10 for the delivery. Its one total of taxes and charges
+        # is 16.78, which the QR stated as the VAT.
+        from ksa_compliance import jinja
+
+        invoice, settings = self.invoice_for([32, 12, 8], delivery=10)
+        frappe.get_doc({'doctype': 'ZATCA Phase 1 Business Settings', 'company': invoice.company,
+                        'address': settings.company_address, 'vat_registration_number': '300000000000003',
+                        'type_of_transaction': 'Both', 'status': 'Active'}).insert(ignore_permissions=True)
+        _seller, _number, _time, total, vat = jinja._get_qr_inputs(invoice.name)
+        self.assertEqual((invoice.total_taxes_and_charges, total, vat), (16.78, 62.0, 6.78))

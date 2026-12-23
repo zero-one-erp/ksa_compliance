@@ -11,8 +11,9 @@ import frappe
 from erpnext.accounts.doctype.pos_invoice.pos_invoice import POSInvoice
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.setup.doctype.branch.branch import Branch
-from frappe.utils.data import get_time, getdate
+from frappe.utils.data import flt, get_time, getdate
 from ksa_compliance import zatca_clock, zatca_unit
+from ksa_compliance.invoice import charges_beside_vat
 from ksa_compliance.ksa_compliance.doctype.zatca_business_settings.zatca_business_settings import ZATCABusinessSettings
 from ksa_compliance.ksa_compliance.doctype.zatca_phase_1_business_settings.zatca_phase_1_business_settings import (
     ZATCAPhase1BusinessSettings,
@@ -80,7 +81,11 @@ def _get_qr_inputs(invoice_name: str) -> list | None:
     time = invoice_doc.posting_time
     timestamp = _format_date(invoice_doc.posting_date, time)
     grand_total = invoice_doc.grand_total
+    # Tag 5 is the VAT alone; ERPNext's total also holds a delivery or service charge
     total_vat = invoice_doc.total_taxes_and_charges
+    charges = charges_beside_vat(invoice_doc)
+    if charges:
+        total_vat = flt(total_vat - charges, invoice_doc.precision('total_taxes_and_charges'))
     # returned values should be ordered based on ZATCA Qr Specifications
     return [seller_name, seller_vat_reg_no, timestamp, grand_total, total_vat]
 
