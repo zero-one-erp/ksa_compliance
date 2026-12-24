@@ -203,7 +203,7 @@ def _refuse(doc, untaxed: list, below: list) -> None:
     if untaxed:
         # What the seller charges for bringing the goods is part of their price (GCC VAT Agreement, Article 26), and so
         # is its VAT of theirs
-        why = _('The taxes table holds {0} without VAT, and ZATCA refuses such an invoice.').format(
+        why = _('The taxes table holds {0} without VAT, and the authority refuses such an invoice.').format(
             comma_and([f'«{_name(row)}»' for row in untaxed], add_quotes=False)
         )
         then = _('Remove it from the table and add it to the items as a service, then submit the invoice.')

@@ -592,7 +592,7 @@ class TestRefused(ChargeCase):
                 self.assertEqual(refusal.title, 'Invoice not submitted')
                 self.assertEqual(
                     str(refusal),
-                    'The taxes table holds «رسوم توصيل» without VAT, and ZATCA refuses such an invoice. '
+                    'The taxes table holds «رسوم توصيل» without VAT, and the authority refuses such an invoice. '
                     'Remove it from the table and add it to the items as a service, then submit the invoice.',
                 )
 
