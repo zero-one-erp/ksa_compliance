@@ -159,11 +159,6 @@ CASES = [
     ('a delivery on the account of the 0% row', [VAT_ZERO, on('VAT 0% - C', DELIVERY)], 10),
     ('one that goes outside the city', [VAT_ZERO, row('توصيل خارج الرياض', 'VAT 0% - C', 10.0)], 10),
     ('one that says it includes VAT', [VAT_ZERO, on('VAT 0% - C', DELIVERY_WITH_VAT)], 10),
-    ('a fee that is not subject to VAT', [VAT_ZERO, on('VAT 0% - C', OUTSIDE_VAT)], 10),
-    ('nor to the tax', [VAT_ZERO, row('رسوم حكومية لا تخضع للضريبة', 'VAT 0% - C', 10.0)], 10),
-    ('nor to it in other words', [VAT_ZERO, row('الرسوم الحكومية غير الخاضعة للضريبة', 'VAT 0% - C', 10.0)], 10),
-    ('and in others', [VAT_ZERO, row('رسوم ليست خاضعة للضريبة', 'VAT 0% - C', 10.0)], 10),
-    ('and in English', [VAT_ZERO, row('Government fee, not subject to VAT', 'VAT 0% - C', 10.0)], 10),
     (
         'a delivery that includes the tax, beside sales that are subject to it',
         [row('مبيعات خاضعة للضريبة', 'VAT 15% - C', 11.25), on('VAT 15% - C', COURIER_WITH_TAX)],
@@ -181,9 +176,10 @@ CASES = [
         'goods and services that are subject to it, on one account',
         [
             row('مبيعات خاضعة للضريبة', 'VAT 15% - C', 7.5),
-            row('خدمات تخضع للضريبة', 'VAT 15% - C', 2.25),
-            row('Services subject to tax', 'VAT 15% - C', 1.0),
-            row('خدمات ما بعد البيع الخاضعة للضريبة', 'VAT 15% - C', 0.5),
+            row('خدمات فيلا خاضعة للضريبة', 'VAT 15% - C', 1.5),
+            row('خدمات لاحقة تخضع للضريبة', 'VAT 15% - C', 0.75),
+            row('Service no. 5, subject to tax', 'VAT 15% - C', 1.0),
+            row('خدمات ما بعد البيع\nالخاضعة للضريبة', 'VAT 15% - C', 0.5),
         ],
         0,
     ),
@@ -373,6 +369,18 @@ Packing before VAT | Packing after VAT | Packing outside VAT | Packing exempt fr
 Packing subject to VAT | Packing (no VAT) | Packing not under VAT | Packing, non-VAT | Packing plus VAT
 """
 CASES += [(f'«{name}» speaks of it', [TAX_AMOUNT, row(name, 'Duties - C', 10.0)], 10) for name in names(SPEAKS_OF_IT)]
+# A fee that is not subject to the tax is a charge on the account of the 0% row too
+NOT_SUBJECT_TO_IT = """
+رسوم حكومية غير خاضعة لضريبة القيمة المضافة | رسوم حكومية غير  خاضعة للضريبة | الرسوم الحكومية غير الخاضعة للضريبة
+رسوم حكومية الغير خاضعة للضريبة | رسوم حكومية لا تخضع للضريبة | رسوم حكومية مستردة ولا تخضع للضريبة
+رسوم بلدية ليست خاضعة للضريبة | رسم بلدي ليس خاضعا للضريبة | رسوم بلدية دون أن تخضع للضريبة
+رسوم بلدية بدون أن تخضع للضريبة | Government fee, not subject to VAT | Government fee, no longer subject to VAT
+Government fee, never subject to VAT | Government fee, non subject to VAT | Fee for 3 subjects
+"""
+CASES += [
+    (f'«{name}» on the account of the 0% row', [VAT_ZERO, row(name, 'VAT 0% - C', 10.0)], 10)
+    for name in names(NOT_SUBJECT_TO_IT)
+]
 #: These are a charge or another tax on a liability, also with no VAT on the sale
 IS_A_CHARGE = """
 رسوم إدارية | رسم إضافي | خدمة الطاولة | توصيل | تكلفة الشحن | عمولة | أتعاب | اتعاب | محتجز | Service | Charges | Delivery

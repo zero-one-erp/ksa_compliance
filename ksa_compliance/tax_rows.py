@@ -36,8 +36,13 @@ SPEAKS_OF_IT = re.compile(
     r'|(?:قبل|بعد|بدون|دون|بلا|لا|غير|عدا|باستثناء|بخلاف|زائد|مع|خارج|بما)(?!\w)'
     r'|(?i:inc(?:lu?\w*)?|exc?(?:lu?\w*)?|before|after|with(?:out)?|outside|exempt\w*|subject|plus|no[nt]?)(?!\w)))'
 )
-# What is subject to the tax may be the VAT on what it names: «خدمات خاضعة للضريبة». Not «غير خاضعة», "not subject".
-SUBJECT_TO_IT = re.compile(r'(?<!غير\s)(?<!غير\sال)(?<!لا\s)(?<!ليست\s)(?:خاضع|[تي]خضع|(?i:(?<!not\s)subject))')
+# What is subject to the tax may be the VAT on what it names: «خدمات خاضعة للضريبة». Not where a word before that denies
+# it: «غير خاضعة», "no longer subject".
+SUBJECT_TO_IT = re.compile(
+    r'(?:(?!(?<!\w)و?(?:(?:ال)?غير|لا|ليست?|ب?دون|(?i:non|not|never|no longer))(?!\w)).)*?'
+    r'(?:خاضع|[تي]خضع|(?i:subject(?!\w)))',
+    re.DOTALL,
+)
 # Saudi Arabia's VAT, in percent.
 VAT_RATE = 15
 AT_ZERO = 'a tax at 0%'
@@ -119,7 +124,7 @@ def _names(rows) -> list:
     names = []
     for row, name in zip(rows, called):
         words, head = str(row.get('description') or ''), row.get('account_head')
-        a_fee = name == 'a charge' and head in (sure if SUBJECT_TO_IT.search(words) else named)
+        a_fee = name == 'a charge' and head in (sure if SUBJECT_TO_IT.match(words) else named)
         names.append(name if a_fee else _called(words, head))
     return names
 
