@@ -691,6 +691,10 @@ class TestDeclared(ChargeCase):
         self.assertEqual(
             [(fee.name, fee.amount) for fee in self.charges.declared_charges(cart).rows], [('رسوم خدمة 10%', 7.5)]
         )
+        # And before it has a line, with the charges of the shop's own template
+        for taxes in ((DELIVERY, vat_over(1, 1.5)), (DELIVERY, VAT), (DELIVERY, VAT_AMOUNT), (DELIVERY,)):
+            empty = sale(*taxes, lines=(), docstatus=0, name=None)
+            self.assertEqual(self.charges.declared_charges(empty).rows, [])
 
 
 class TestAsBefore(ChargeCase):
