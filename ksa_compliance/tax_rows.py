@@ -29,13 +29,15 @@ A_CHARGE = re.compile(
     r'|(?i:service|charge|deliver|shipp|freight|courier|commission|retention|(?<![a-z])fees?(?![a-z]))'
 )
 # Where a row stops naming itself and speaks of the tax: «رسوم توصيل | شاملة ضريبة القيمة المضافة», «محتجز 10% | قبل
-# الضريبة», "Delivery | incl. VAT", "Delivery | (VAT included)". What is subject to it may also be the VAT on what it names.
+# الضريبة», "Delivery | incl. VAT", "Delivery | (VAT included)".
 SPEAKS_OF_IT = re.compile(
     r'(?<=\w)\W*(?:\+|\((?=[^)]*(?:شامل|مشمول|(?i:incl|excl)))|(?<!\w)و?(?:'
-    r'(?P<subject>(?:ال)?خاضع|[تي]خضع|(?i:subject)(?!\w))|(?:ال)?(?:شامل|مشمول|معف)|[متي]تضمن|[تي]شمل'
+    r'(?:ال)?(?:شامل|مشمول|خاضع|معف)|[متي]تضمن|[تي](?:شمل|خضع)'
     r'|(?:قبل|بعد|بدون|دون|بلا|لا|غير|عدا|باستثناء|بخلاف|زائد|مع|خارج|بما)(?!\w)'
-    r'|(?i:inc(?:lu?\w*)?|exc?(?:lu?\w*)?|before|after|with(?:out)?|outside|exempt\w*|plus|no[nt]?)(?!\w)))'
+    r'|(?i:inc(?:lu?\w*)?|exc?(?:lu?\w*)?|before|after|with(?:out)?|outside|exempt\w*|subject|plus|no[nt]?)(?!\w)))'
 )
+# What is subject to the tax may be the VAT on what it names: «خدمات خاضعة للضريبة». Not «غير خاضعة», "not subject".
+SUBJECT_TO_IT = re.compile(r'(?<!غير\s)(?<!غير\sال)(?<!لا\s)(?<!ليست\s)(?:خاضع|[تي]خضع|(?i:(?<!not\s)subject))')
 # Saudi Arabia's VAT, in percent.
 VAT_RATE = 15
 AT_ZERO = 'a tax at 0%'
@@ -58,7 +60,7 @@ SIGNS = {
 def split(rows) -> tuple[list, list]:
     """(the VAT rows, the other charges). The VAT is the rows most surely so on this document (``SIGNS``) and the tax's
     rows at 0%. On their own account, one typed Tax or another of the balance sheet, it is every other row too that is no
-    charge. The rest are charges."""
+    charge by its name and its rate. The rest are charges."""
     names = _names(rows)
     said = [says(row, name) for row, name in zip(rows, names)]
     signs = [SIGNS[words][_place(row)] for row, words in zip(rows, said)]
@@ -104,9 +106,9 @@ def amount(row) -> float:
 
 def _names(rows) -> list:
     """What each row calls itself, in its description and its account's name. But a shop may keep its fees on the VAT's own
-    account, whose name is not theirs: beside a row there of another name, one whose description names a charge is called
-    a charge. Where it says that this is subject to the tax («خدمات خاضعة للضريبة») it may be the VAT on it: then only
-    beside a row that is surer than such words."""
+    account, whose name is not theirs: a row that its description calls a charge goes by that alone, where another row
+    there is not called so by its own. One that is subject to the tax may be the VAT on it (``SUBJECT_TO_IT``): it does so
+    only where another row there is surer than such words."""
     called = [_called(row.get('description')) for row in rows]
     named = {row.get('account_head') for row, name in zip(rows, called) if name != 'a charge'}
     sure = {
@@ -117,8 +119,7 @@ def _names(rows) -> list:
     names = []
     for row, name in zip(rows, called):
         words, head = str(row.get('description') or ''), row.get('account_head')
-        about = SPEAKS_OF_IT.search(words)
-        a_fee = name == 'a charge' and head in (sure if about and about['subject'] else named)
+        a_fee = name == 'a charge' and head in (sure if SUBJECT_TO_IT.search(words) else named)
         names.append(name if a_fee else _called(words, head))
     return names
 

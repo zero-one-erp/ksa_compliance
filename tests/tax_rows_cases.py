@@ -161,13 +161,16 @@ CASES = [
     ('one that says it includes VAT', [VAT_ZERO, on('VAT 0% - C', DELIVERY_WITH_VAT)], 10),
     ('a fee that is not subject to VAT', [VAT_ZERO, on('VAT 0% - C', OUTSIDE_VAT)], 10),
     ('nor to the tax', [VAT_ZERO, row('رسوم حكومية لا تخضع للضريبة', 'VAT 0% - C', 10.0)], 10),
+    ('nor to it in other words', [VAT_ZERO, row('الرسوم الحكومية غير الخاضعة للضريبة', 'VAT 0% - C', 10.0)], 10),
+    ('and in others', [VAT_ZERO, row('رسوم ليست خاضعة للضريبة', 'VAT 0% - C', 10.0)], 10),
+    ('and in English', [VAT_ZERO, row('Government fee, not subject to VAT', 'VAT 0% - C', 10.0)], 10),
     (
         'a delivery that includes the tax, beside sales that are subject to it',
         [row('مبيعات خاضعة للضريبة', 'VAT 15% - C', 11.25), on('VAT 15% - C', COURIER_WITH_TAX)],
         10,
     ),
-    # What is subject to the tax is a charge only beside a surer row there, such as one that its rate tells. Else it may be
-    # the VAT on what it names
+    # On an account that is called VAT, what is subject to the tax is a charge only beside a surer row, such as one that its
+    # rate tells. Else it may be the VAT on what it names
     ('a delivery that is subject to the tax', [on('VAT 15% - C', NO_NAME), on('VAT 15% - C', UNDER_TAX)], 10),
     (
         'services subject to the tax, and exempt goods, on one account',
@@ -179,7 +182,8 @@ CASES = [
         [
             row('مبيعات خاضعة للضريبة', 'VAT 15% - C', 7.5),
             row('خدمات تخضع للضريبة', 'VAT 15% - C', 2.25),
-            row('Services subject to tax', 'VAT 15% - C', 1.5),
+            row('Services subject to tax', 'VAT 15% - C', 1.0),
+            row('خدمات ما بعد البيع الخاضعة للضريبة', 'VAT 15% - C', 0.5),
         ],
         0,
     ),
@@ -240,8 +244,8 @@ CASES = [
         10,
     ),
     ('packing by rate that speaks of it', [VAT_ZERO, row('تغليف 10% شامل الضريبة', 'Duties - C', 7.5, 10)], 7.5),
-    # What names a charge and a tax may be either: VAT, unless a row is surer or it stands at another rate. Where a shop
-    # keeps its charges, a 0% row is surer
+    # What names a charge and a tax may be either: VAT, unless a row is surer. At another rate it is a charge like any
+    # other. Where a shop keeps its charges, a 0% row is surer
     ('a tax on the goods and one on the delivery', [TAX_AMOUNT, DELIVERY_TAX], 0),
     ('the same on two other liabilities', [on('Output - C', TAX_AMOUNT), on('Dues - C', DELIVERY_TAX)], 0),
     ('a tax on the delivery, and exempt goods', [on('Output - C', DELIVERY_TAX), VAT_ZERO], 0),
@@ -359,7 +363,7 @@ CASES += [
 #: These speak of it. «تغليف» and "Packing" are names that the rule does not know
 SPEAKS_OF_IT = """
 تغليف شامل ضريبة القيمة المضافة | تغليف الهدايا الشامل للضريبة | تغليف مشمول الضريبة | تغليف متضمن الضريبة | تغليف يشمل الضريبة
-تغليف (الضريبة مشمولة) | تغليف (الضريبة شاملة) | تغليف خاضع للضريبة | تغليف يخضع للضريبة | تغليف معفى من الضريبة
+تغليف (الضريبة مشمولة) | تغليف (الضريبة شاملة) | تغليف خاضع للضريبة | تغليف يخضع للضريبة | تغليف معفى من الضريبة | تغليف لا ضريبة عليه
 تغليف قبل الضريبة | تغليف بعد الضريبة | تغليف بدون ضريبة | تغليف دون ضريبة | تغليف بلا ضريبة | تغليف غير محمل بالضريبة
 تغليف مع الضريبة | تغليف خارج نطاق الضريبة | تغليف بما فيه الضريبة | تغليف + ضريبة | تغليف زائد الضريبة
 تغليف عدا الضريبة | تغليف باستثناء الضريبة | تغليف بخلاف الضريبة | تغليف ويخضع للضريبة
