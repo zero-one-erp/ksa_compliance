@@ -13,7 +13,9 @@ to a section with the version name.
   of 75.00 with a delivery of 10.00 and 12.75 of VAT said 22.75 over a breakdown of 11.25, which ZATCA refuses
   (BR-CO-14); a service of 10% without VAT it takes with a warning, with the service declared as VAT. Such a row is now a
   charge on the document (BG-21) under its own name, taxed as the goods it comes with: it stands in the total before VAT
-  and in its breakdown. One that the table leaves out of the VAT beside taxed goods, and a row that takes money off, stop
+  and in its breakdown. Its VAT is what ERPNext took on it, line by line: by a row of its own, by one that is typed as an
+  amount, or at 15% beside goods at 0%; and a discount that is larger than the goods comes off the charge too.
+  One that the table leaves out of the VAT beside taxed goods, and a row that takes money off, stop
   the submission with what to do instead: **a shop whose tax template holds such a row has every sale stopped until the
   row leaves the template**. A credit note of a sale that held such a row stays as it was, and so does every invoice
   without a charge, to the byte. `output_models/charges.py` holds the rule and answers what shows such an invoice

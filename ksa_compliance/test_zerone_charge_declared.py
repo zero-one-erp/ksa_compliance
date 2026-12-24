@@ -66,7 +66,7 @@ class ChargeCase(BillCase):
             setattr(self, name, getattr(SHOP, name))
         self.settings = copy.deepcopy(SHOP.settings)
 
-    def charged(self, rows, *charges, taxed=True, **values):
+    def charged(self, rows, *charges, taxed=True, discount=0, **values):
         """A draft with charges in its taxes table: above a VAT that stands on them too, or below one on the goods."""
         doc = self.draft(rows, **values)
         vat = {
@@ -76,6 +76,7 @@ class ChargeCase(BillCase):
         charges = [{'account_head': self.accounts[charge['description']], **charge} for charge in charges]
         over = {**vat, 'charge_type': 'On Previous Row Total', 'row_id': len(charges)}
         doc.set('taxes', [*charges, over] if taxed else [{**vat, 'charge_type': 'On Net Total'}, *charges])
+        doc.discount_amount = discount
         doc.save(ignore_permissions=True)
         return doc
 
@@ -211,6 +212,8 @@ class TestDeclared(ChargeCase):
             [('ADR', 'رسوم خدمة 10%', 5.6, S), ('DL', 'رسوم توصيل', 10.0, S)],
         ),
         ('discount', ChargeCase.FOOD, [DELIVERY], 0, 6, False, [('DL', 'رسوم توصيل', 10.0, S)]),
+        # What the discount takes beyond the goods comes off the delivery's VAT too
+        ('larger than the goods', [('food', 1, 10)], [DELIVERY], 0, 14, False, [('DL', 'رسوم توصيل', 10.0, S)]),
         ('riyals', ChargeCase.FOOD, [DELIVERY], 0, 0, True, [('DL', 'رسوم توصيل', 10.0, S)]),
         # 56.00 of food and a plate deposit of 50.00 outside the tax: ERPNext spreads the delivery over the two
         (

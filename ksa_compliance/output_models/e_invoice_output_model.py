@@ -728,7 +728,7 @@ class Einvoice:
 
     def _append_sales_invoice_items(self, item_lines: list, is_tax_included: bool, doc: SalesInvoice) -> None:
         """Processes regular sales invoice items with proper tax and discount calculations."""
-        own_rates = line_tax_rates(doc)
+        own_rates, beside_charges = line_tax_rates(doc), document_charges.line_amounts(doc)
         for item in doc.items:
             has_discount = isinstance(item.discount_amount, float) and item.discount_amount > 0
 
@@ -741,11 +741,12 @@ class Einvoice:
             amount_with_qty = abs(
                 flt(abs(item.amount) / (1 + (tax_percent / 100)), 2) if is_tax_included else item.amount
             )
-            own_amount = document_charges.before_the_charges(doc, item)
-            if own_amount is not None and amount_with_qty:
-                discount_with_qty = flt(discount_with_qty * own_amount / amount_with_qty, 2)
-                amount_with_qty = own_amount
             net_amount_with_qty = abs(item.net_amount)
+            if own := beside_charges.get(item.name):
+                net_amount_with_qty = own.net
+                if own.before is not None and amount_with_qty:
+                    discount_with_qty = flt(discount_with_qty * own.before / amount_with_qty, 2)
+                    amount_with_qty = own.before
             rate_without_qty = abs(item.rate)
             item_data = {
                 'idx': item.idx,
@@ -925,13 +926,14 @@ class Einvoice:
                 )
             )
 
-        # The VAT's own row: a charge can stand above it, and an amount is never included in the prices
-        vat_rows, _charges = document_charges.split(self.sales_invoice_doc)
-        is_tax_included = (vat_rows or self.sales_invoice_doc.taxes)[0].get(
+        # The goods' own VAT row: a charge can stand above it, or the VAT on that alone
+        own_vat = document_charges.vat_of_the_goods(self.sales_invoice_doc)
+        is_tax_included = (own_vat or self.sales_invoice_doc.taxes)[0].get(
             get_right_fieldname('included_in_print_rate', self.sales_invoice_doc.doctype)
         )
         self.append_to_item_lines(item_lines, is_tax_included, self.sales_invoice_doc)
-        tax_categories = create_tax_categories(self.sales_invoice_doc, item_lines, is_tax_included)
+        vat_accounts = document_charges.vat_accounts(self.sales_invoice_doc)
+        tax_categories = create_tax_categories(self.sales_invoice_doc, item_lines, is_tax_included, vat_accounts)
         tax_total = create_tax_total(tax_categories)
         charges = document_charges.declare(self.sales_invoice_doc, tax_categories, tax_total)
         if charges:
@@ -987,7 +989,9 @@ class Einvoice:
                 self.result['invoice']['grand_total'],
                 self.sales_invoice_doc.grand_total,
                 self.sales_invoice_doc.rounding_adjustment,
-                rounded_parts,
+                # ERPNext takes a discount off as if a charge had its whole VAT beside goods at 0% too, and books what
+                # is left to the round-off account: up to 0.50
+                max(rounded_parts, 50) if charges else rounded_parts,
             )
 
         self.result['invoice']['payable_amount'] = self.result['invoice']['grand_total'] + rounding_adjustment
