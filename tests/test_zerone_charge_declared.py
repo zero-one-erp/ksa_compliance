@@ -20,10 +20,11 @@ from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tax_rows_cases import ACCOUNTS, DELIVERY, SERVICE, VAT, VAT_AMOUNT, VAT_ZERO, row
+from tax_rows_cases import ACCOUNTS, DELIVERY, SERVICE, TOBACCO_BY_ITEMS, VAT, VAT_AMOUNT, VAT_ZERO, on, row
 
 PACKAGE = Path(__file__).resolve().parents[1] / 'ksa_compliance'
 ZERO = 'Zero rated goods || Export of goods'
+NOT_SUBJECT = 'Services outside scope of tax / Not subject to VAT || {manual entry}'
 
 
 def table(*rows):
@@ -39,6 +40,11 @@ def vat_over(place, amount, way='On Previous Row Total'):
 def inside(tax):
     """A row that the items' prices hold."""
     return {**tax, 'included_in_print_rate': 1}
+
+
+def of(tax, amount):
+    """The same row at another amount."""
+    return {**tax, 'tax_amount': amount, 'tax_amount_after_discount_amount': amount}
 
 
 RETENTION = row('Retention 10%', 'Retention - C', -7.5, -10)
@@ -58,6 +64,11 @@ BEFORE_VAT = [
         [{**DELIVERY, 'tax_amount_after_discount_amount': 0.0}, vat_over(1, 11.25)],
         [],
     ),
+    # A VAT of the delivery's own, typed as an amount: 1.50 of 10.00. 0.70 is not that
+    ('a VAT that is typed for it', [VAT, DELIVERY, of(VAT_AMOUNT, 1.5)], [DELIVERY]),
+    ("and above the goods'", [DELIVERY, of(VAT_AMOUNT, 1.5), VAT], [DELIVERY]),
+    ('and for two charges', [VAT, DELIVERY, of(SERVICE, 4.0), of(VAT_AMOUNT, 2.1)], [DELIVERY, SERVICE]),
+    ('a VAT that is typed for something else', [VAT, DELIVERY, of(VAT_AMOUNT, 0.7)], []),
     ('goods at 0%', [VAT_ZERO, DELIVERY], [DELIVERY]),
     ('goods at 0%, by a VAT that stands on both', [DELIVERY, VAT_ZERO_ON_BOTH], [DELIVERY]),
     # The VAT of a web shop's order is an amount: on what, it does not say
@@ -70,9 +81,16 @@ TEMPLATES = {
     'Exports': (ZERO, [VAT_ZERO]),
     'Restaurant': ('Standard rate', table(SERVICE, vat_over(1, 0.0))),
     'With a delivery': ('Standard rate', table(VAT, DELIVERY)),
+    'A delivery alone': ('Standard rate', [DELIVERY]),
+    'A service charge abroad': (ZERO, [SERVICE]),
 }
-#: The items' own templates: the ZATCA category and the VAT rate
-ITEM_TEMPLATES = {'at 15%': ('Standard rate', 15), 'at 0%': (ZERO, 0)}
+#: The items' own templates: the ZATCA category, and the rate for each account («N/A»: the tax does not apply to the item)
+ITEM_TEMPLATES = {
+    'at 15%': ('Standard rate', {'VAT 15% - C': 15}),
+    'at 0%': (ZERO, {'VAT 15% - C': 0}),
+    'tobacco': ('Standard rate', {'التبغ - C': 100, 'VAT 15% - C': 15}),
+    'a deposit': (NOT_SUBJECT, {'VAT 15% - C': 'N/A'}),
+}
 
 
 class Dict(dict):
@@ -131,6 +149,7 @@ def goods(*lines, back=False):
                 net_amount=sign * net,
                 discount_amount=0.0,
                 item_tax_template=template,
+                item_tax_rate=json.dumps(ITEM_TEMPLATES[template][1] if template else {}),
             )
         )
     return rows
@@ -158,10 +177,16 @@ def sale(
         base = {f'base_{field}': rounded(amount * rate, 2) for field in fields}
         tax = Dict(tax, name=f'T-{tax["idx"]}', **{field: amount for field in fields}, **base)
         rows.append(tax)
+        # A tax row's part of each line (ERPNext's Item Wise Tax Detail): of an amount by the lines' own, else at the rate
+        # of the line's template, and none where that says «N/A»
+        parts = []
         for item in items:
-            own = ITEM_TEMPLATES[item.item_tax_template][1] if item.item_tax_template and tax.rate == 15 else tax.rate
-            # A tax row's part of each line, by the lines' amounts (ERPNext's Item Wise Tax Detail)
-            part = rounded(amount * abs(item.net_amount) / 75, 2)
+            own = 0 if tax.charge_type == 'Actual' else json.loads(item.item_tax_rate).get(tax.account_head, tax.rate)
+            if own != 'N/A':
+                parts.append((item, own, abs(item.net_amount) * (1 if tax.charge_type == 'Actual' else own)))
+        whole = sum(weight for _item, _own, weight in parts) or 1
+        for item, own, weight in parts:
+            part = rounded(amount * weight / whole, 2)
             details.append(Dict(item_row=item.name, tax_row=tax.name, rate=own, amount=part))
     total = rounded(sum(tax.tax_amount_after_discount_amount for tax in rows), 2)
     values = {
@@ -175,10 +200,10 @@ def sale(
         'taxes_and_charges': template,
         'is_return': int(back),
         'return_against': 'SINV-1' if back else None,
-        'net_total': sign * 75.0,
+        'net_total': sign * rounded(sum(net for net, _template in lines), 2),
         'total_taxes_and_charges': total,
         'base_total_taxes_and_charges': rounded(total * rate, 2),
-        'grand_total': rounded(sign * 75 + total, 2),
+        'grand_total': rounded(sign * sum(net for net, _template in lines) + total, 2),
         'rounding_adjustment': 0.0,
         'discount_amount': 0.0,
         'docstatus': 1,
@@ -234,6 +259,16 @@ def rules(result):
     return {rule: rounded(by, 2) for rule, by in broken.items() if abs(by) > 0.005}
 
 
+def breakdown(result):
+    """The VAT of each category: its code and rate, what it is taken of, and its amount."""
+    found = []
+    for subtotal in result['invoice']['tax_total'].tax_subtotal:
+        category = subtotal.tax_category
+        amounts = rounded(subtotal.taxable_amount, 2), rounded(subtotal.tax_amount, 2)
+        found.append((category.zatca_tax_category_id.tax_category_code, category.percent, *amounts))
+    return found
+
+
 def entries(result):
     """The charges that the XML lists: code, name, amount, category and rate."""
     found = []
@@ -253,9 +288,9 @@ def entries(result):
 
 class ChargeCase(unittest.TestCase):
     def setUp(self):
-        #: What the sale that a credit note gives back holds in its own table; the signed XML of each invoice that has a
-        #: ZATCA record; the companies that send to ZATCA (Phase 2)
-        self.sold, self.signed, self.phase_2 = [], {}, set()
+        #: The sales that a credit note gives back, by their names; the signed XML of each invoice that has a ZATCA
+        #: record; the companies that send to ZATCA (Phase 2)
+        self.sold, self.signed, self.phase_2 = {'SINV-1': sale(VAT)}, {}, set()
         frappe, utils = ModuleType('frappe'), ModuleType('frappe.utils')
         frappe._dict, frappe._, frappe.utils = Dict, lambda text, *a, **k: text, utils
         frappe.local, frappe.ValidationError = SimpleNamespace(lang='en'), Refused
@@ -265,6 +300,7 @@ class ChargeCase(unittest.TestCase):
             field
         ]
         frappe.get_value, frappe.get_all = self.get_value, self.get_all
+        frappe.get_doc = lambda doctype, name: self.sold[name]
         frappe.db = SimpleNamespace(
             get_value=self.get_value, exists=lambda doctype, filters: filters['sales_invoice'] in self.signed
         )
@@ -329,23 +365,20 @@ class ChargeCase(unittest.TestCase):
             return name
         if doctype == 'Tax Category':
             return TEMPLATES[name][0] if isinstance(field, str) else (TEMPLATES[name][0], None)
-        if doctype == 'Sales Taxes and Charges':
-            return TEMPLATES[name][1][0].get(field)
-        return {
-            'Item Tax Template': (ITEM_TEMPLATES[name][0], None),
-            'Item Tax Template Detail': ITEM_TEMPLATES[name][1],
-        }[doctype]
+        category, rates = ITEM_TEMPLATES[name]
+        if doctype == 'Item Tax Template':
+            return category, None
+        assert (doctype, field) == ('Item Tax Template Detail', 'tax_rate')
+        _in, accounts = filters.get('tax_type', ('in', rates))
+        return next((0 if rate == 'N/A' else rate for account, rate in rates.items() if account in accounts), None)
 
-    def get_all(self, doctype, filters, pluck=None, **kwargs):
-        assert doctype == 'Sales Taxes and Charges'
-        if filters['parenttype'] == 'Sales Taxes and Charges Template':
-            return [Dict(tax) for tax in TEMPLATES[filters['parent']][1]]
-        assert filters == {'parenttype': 'Sales Invoice', 'parent': 'SINV-1'}
-        return [tax[pluck] for tax in self.sold]
+    def get_all(self, doctype, filters, **kwargs):
+        assert (doctype, filters['parenttype']) == ('Sales Taxes and Charges', 'Sales Taxes and Charges Template')
+        return [Dict(tax) for tax in TEMPLATES[filters['parent']][1]]
 
     def xml(self, doc):
         """What the template is given of an invoice."""
-        sys.modules['frappe'].get_doc = lambda doctype, name: doc
+        self.sold[doc.name] = doc
         fields = Doc(
             doctype='Sales Invoice Additional Fields',
             invoice_doctype=doc.doctype,
@@ -365,8 +398,8 @@ class TestDeclared(ChargeCase):
         for name, taxes, charges in BEFORE_VAT:
             for back in (False, True):  # the sale, and the credit note that gives it back
                 with self.subTest(name, back=back):
-                    found = self.charges._declared(sale(*taxes, back=back))
-                    self.assertEqual([tax.description for tax in found], [tax['description'] for tax in charges])
+                    found = [tax.description for tax, _parts in self.charges._judged(sale(*taxes, back=back)).declared]
+                    self.assertEqual(found, [tax['description'] for tax in charges])
 
     def test_a_taxed_delivery_is_a_charge_on_the_document(self):
         result = self.xml(sale(DELIVERY, vat_over(1, 12.75)))
@@ -403,7 +436,6 @@ class TestDeclared(ChargeCase):
         ):
             for back in (False, True):
                 with self.subTest(name, back=back):
-                    self.sold = taxes
                     result = self.xml(sale(*taxes, prices=prices, back=back))
                     self.assertEqual([line.amount for line in result['invoice']['item_lines']], [30.0, 45.0])
                     self.assertEqual(entries(result), [('ADR', 'رسوم خدمة 10%', 7.5, 'S', 15)])
@@ -447,6 +479,15 @@ class TestDeclared(ChargeCase):
                 self.assertEqual(entries(result), [('DL', 'رسوم توصيل', 10.0, 'Z', 0)])
                 self.assertEqual(rules(result), {})
 
+    def test_a_line_that_the_vat_does_not_apply_to(self):
+        # 30.00 of food and 45.00 of deposits for the plates: ERPNext keeps no VAT row for these
+        doc = sale(DELIVERY, vat_over(1, 5.1), lines=((30.0, None), (45.0, 'a deposit')))
+        result = self.xml(doc)
+        self.assertEqual(entries(result), [('DL', 'رسوم توصيل', 4.0, 'S', 15), ('DL', 'رسوم توصيل', 6.0, 'O', 0)])
+        self.assertEqual((money_of(result).payable_amount, rules(result)), (90.1, {}))
+        self.signed = {'SINV-2': 'ChargeTotalAmount'}
+        self.assertEqual(self.charges.declared_charges(doc).rates, {'I-1': 15, 'I-2': 0})
+
     def test_a_charge_on_goods_of_two_rates_is_split_as_erpnext_split_it(self):
         lines = ((30.0, 'at 15%'), (45.0, 'at 0%'))
         result = self.xml(sale(DELIVERY, vat_over(1, 5.1), lines=lines))
@@ -468,8 +509,115 @@ class TestDeclared(ChargeCase):
         doc = sale(DELIVERY, vat_over(1, 5.1), lines=lines, item_wise_tax_details=[])
         self.assertEqual([entry[2] for entry in entries(self.xml(doc))], [4.0, 6.0])
 
+    def test_a_line_too_small_for_a_part_of_the_charge(self):
+        # 1.87 of 1,657.76 has 0.01 of the delivery, and no halala of VAT on it
+        lines = ((1.87, 'at 15%'), (1655.89, 'at 0%'))
+        own = vat_over(2, 0.0, 'On Previous Row Amount')
+        result = self.xml(sale(of(VAT, 0.28), DELIVERY, own, lines=lines))
+        self.assertEqual([entry[2:] for entry in entries(result)], [(0.01, 'S', 15), (9.99, 'Z', 0)])
+        self.assertEqual((money_of(result).payable_amount, rules(result)), (1668.04, {}))
+
+    def test_an_item_given_free_has_no_part_of_the_charge(self):
+        # Its template says that no VAT applies to it: ERPNext keeps no detail of the VAT for it
+        doc = sale(DELIVERY, vat_over(1, 12.75), lines=((75.0, None), (0.0, None)))
+        doc.item_wise_tax_details = [
+            row for row in doc.item_wise_tax_details if (row.item_row, row.tax_row) != ('I-2', 'T-2')
+        ]
+        result = self.xml(doc)
+        self.assertEqual((entries(result), rules(result)), ([('DL', 'رسوم توصيل', 10.0, 'S', 15)], {}))
+
+    def test_a_charge_with_a_vat_of_its_own_beside_goods_at_0(self):
+        own = vat_over(2, 1.5, 'On Previous Row Amount')
+        two_rates = ((30.0, 'at 15%'), (45.0, 'at 0%'))
+        for name, taxes, over, expected in (
+            (
+                'goods at 0%',
+                (VAT_ZERO, DELIVERY, own),
+                {'template': 'Exports'},
+                [('Z', 0, 75.0, 0.0), ('S', 15, 10.0, 1.5)],
+            ),
+            (
+                'its VAT is typed',
+                (VAT_ZERO, DELIVERY, of(VAT_AMOUNT, 1.5)),
+                {'template': 'Exports'},
+                [('Z', 0, 75.0, 0.0), ('S', 15, 10.0, 1.5)],
+            ),
+            (
+                'goods of two rates, and its VAT on an account that their templates do not name',
+                (of(VAT, 4.5), DELIVERY, on('المخرجات - C', own)),
+                {'lines': two_rates},
+                [('S', 15, 40.0, 6.0), ('Z', 0, 45.0, 0.0)],
+            ),
+        ):
+            for back in (False, True):
+                with self.subTest(name, back=back):
+                    result = self.xml(sale(*taxes, back=back, **over))
+                    self.assertEqual(entries(result), [('DL', 'رسوم توصيل', 10.0, 'S', 15)])
+                    self.assertEqual((breakdown(result), rules(result)), (expected, {}))
+
+    def test_goods_at_0_and_a_table_that_holds_a_charge_alone(self):
+        for lines in (((30.0, None), (45.0, None)), ((30.0, 'at 0%'), (45.0, 'at 0%'))):
+            result = self.xml(sale(SERVICE, lines=lines, template='A service charge abroad'))
+            self.assertEqual(entries(result), [('ADR', 'رسوم خدمة 10%', 7.5, 'Z', 0)])
+            self.assertEqual((breakdown(result), rules(result)), ([('Z', 0, 82.5, 0.0)], {}))
+
+    def test_a_discount_larger_than_the_goods_comes_off_the_charge_too(self):
+        # A delivery of 15.00 and its VAT are given free, then all of a bill: ERPNext's net total is below 0
+        for price, off, net, vat, total in ((10.0, 17.25, -5.0, 1.5, 11.5), (100.0, 132.25, -15.0, 0.0, 0.0)):
+            for sign in (1, -1):
+                with self.subTest(total, sign=sign):
+                    bill = {
+                        'lines': ((net, None),),
+                        'prices': (price,),
+                        'discount_amount': sign * off,
+                        'back': sign < 0,
+                    }
+                    result = self.xml(sale(of(DELIVERY, 15.0), vat_over(1, vat), **bill))
+                    money = money_of(result)
+                    self.assertEqual((money.allowance_total_amount, money.charges_total), (price - net, 15.0))
+                    self.assertEqual((money.payable_amount, rules(result)), (total, {}))
+
+    def test_what_a_discount_leaves_beside_goods_at_0_is_a_rounding(self):
+        # 20.00 off 85.00: ERPNext takes it off as if the delivery had a VAT, and books 0.41 to the round-off account
+        result = self.xml(
+            sale(
+                DELIVERY,
+                vat_over(1, 0.0),
+                lines=((21.84, 'at 0%'), (32.75, 'at 0%')),
+                prices=(30.0, 45.0),
+                grand_total=65.0,
+                discount_amount=20.0,
+            )
+        )
+        money = money_of(result)
+        self.assertEqual((money.grand_total, money.rounding_adjustment, money.payable_amount), (64.59, 0.41, 65.0))
+        self.assertEqual(rules(result), {})
+
+    def test_the_goods_own_vat_row_says_whether_their_prices_hold_it(self):
+        # The delivery's VAT stands first, and no price holds that
+        for own in (vat_over(1, 1.5, 'On Previous Row Amount'), of(VAT_AMOUNT, 1.5)):
+            taxes = DELIVERY, own, inside(of(VAT, 9.78))
+            result = self.xml(sale(*taxes, lines=((26.09, None), (39.13, None)), prices=(30.0, 45.0)))
+            self.assertEqual([line.amount for line in result['invoice']['item_lines']], [26.09, 39.13])
+            self.assertEqual((money_of(result).payable_amount, rules(result)), (86.5, {}))
+
+    def test_a_fee_by_the_items_own_templates_is_no_vat_rate(self):
+        # Shisha of 50.00 with a fee of 100%, and 50.00 of food: the first rate of the shisha's template is the fee's
+        taxes = of({**TOBACCO_BY_ITEMS, 'description': 'رسوم التبغ'}, 50.0), vat_over(1, 22.5)
+        result = self.xml(sale(*taxes, lines=((50.0, 'tobacco'), (50.0, None))))
+        self.assertEqual(entries(result), [('ADR', 'رسوم التبغ', 50.0, 'S', 15)])
+        self.assertEqual((breakdown(result), rules(result)), ([('S', 15, 150.0, 22.5)], {}))
+
+    def test_an_order_whose_vat_is_an_amount_with_the_rates_of_its_lines(self):
+        for back in (False, True):
+            order = sale(of(VAT_AMOUNT, 12.75), DELIVERY, back=back)
+            for detail in order.item_wise_tax_details[:2]:
+                detail.rate = 15
+            result = self.xml(order)
+            self.assertEqual(entries(result), [('DL', 'رسوم توصيل', 10.0, 'S', 15)])
+            self.assertEqual((breakdown(result), rules(result)), ([('S', 15, 85.0, 12.75)], {}))
+
     def test_a_credit_note_declares_it_in_amounts_above_0(self):
-        self.sold = [DELIVERY, VAT]
         result = self.xml(sale(DELIVERY, vat_over(1, 12.75), back=True))
         self.assertEqual(entries(result), [('DL', 'رسوم توصيل', 10.0, 'S', 15)])
         self.assertEqual(money_of(result).payable_amount, 97.75)
@@ -563,16 +711,38 @@ class TestAsBefore(ChargeCase):
         # The sale stated its service charge as VAT, on the lines too (25%): so does the note, and nothing stops it
         for tax, percent, total in ((SERVICE, 25, 18.75), (DELIVERY, 15, 21.25), (RETENTION, 5, 3.75)):
             with self.subTest(tax['description']):
-                self.sold = [VAT, tax]
+                self.sold['SINV-1'] = sale(VAT, tax)
                 result = self.xml(sale(VAT, tax, back=True))
                 self.assertEqual(entries(result), [])
                 self.assertEqual([line.tax_percent for line in result['invoice']['item_lines']], [percent, percent])
                 self.assertEqual(money_of(result).total_taxes_and_charges, total)
 
+    def test_a_credit_note_against_several_sales(self):
+        self.sold = {'SINV-7': sale(VAT), 'SINV-8': sale(VAT, DELIVERY)}
+        more = [Dict(sales_invoice='SINV-8')]
+        for against in ('SINV-7', None):
+            note = sale(
+                VAT, DELIVERY, back=True, return_against=against, custom_return_against_additional_references=more
+            )
+            self.assertEqual(entries(self.xml(note)), [])
+
+    def test_a_credit_note_of_a_sale_without_vat(self):
+        self.sold['SINV-1'] = sale(DELIVERY)
+        self.assertEqual(entries(self.xml(sale(DELIVERY, back=True))), [])
+
+    def test_goods_whose_table_has_no_vat_for_them(self):
+        # The delivery's alone: ZATCA goes on refusing the sale, for the goods
+        result = self.xml(sale(DELIVERY, vat_over(1, 1.5, 'On Previous Row Amount')))
+        self.assertEqual((entries(result), rules(result)['BR-CO-14']), ([], 11.5))
+
+    def test_a_total_that_no_rounding_explains(self):
+        result = self.xml(sale(VAT_ZERO, template='Exports', grand_total=75.41))
+        self.assertEqual(money_of(result).payable_amount, 75.0)
+
     def test_a_prepayment_s_rows_are_its_vat(self):
         payment = Doc(doctype='Payment Entry', taxes=[Dict(SERVICE, name='T-1', idx=1), Dict(VAT, name='T-2', idx=2)])
-        self.assertEqual(self.charges.split(payment), (payment.taxes, []))
-        self.assertEqual(self.charges.beside_the_lines(payment), set())
+        self.assertEqual(self.charges.vat_of_the_goods(payment), payment.taxes)
+        self.assertEqual(self.charges.vat_accounts(payment), [])
 
 
 class TestRefused(ChargeCase):
@@ -586,6 +756,7 @@ class TestRefused(ChargeCase):
             'below the VAT': (VAT, DELIVERY),
             'above it': (DELIVERY, VAT),
             'and no VAT row': (DELIVERY,),
+            'and a VAT typed for something else': (VAT, DELIVERY, of(VAT_AMOUNT, 0.7)),
         }.items():
             with self.subTest(name):
                 refusal = self.refusal(*taxes)
@@ -603,6 +774,16 @@ class TestRefused(ChargeCase):
     def test_goods_of_two_rates_beside_a_charge_without_vat(self):
         self.refusal(VAT, DELIVERY, lines=((30.0, 'at 15%'), (45.0, 'at 0%')))
 
+    def test_a_table_that_holds_a_charge_alone(self):
+        self.refusal(DELIVERY, template='A delivery alone')
+
+    def test_an_order_whose_vat_is_on_its_goods_alone(self):
+        order = sale(VAT_AMOUNT, DELIVERY)
+        for detail in order.item_wise_tax_details[:2]:
+            detail.rate = 15
+        with self.assertRaises(Refused):
+            self.xml(order)
+
     def test_a_row_that_takes_money_off(self):
         for taxes in ((VAT, RETENTION), (RETENTION, vat_over(1, 10.13))):
             refusal = self.refusal(*taxes)
@@ -613,12 +794,14 @@ class TestRefused(ChargeCase):
             )
 
     def test_a_credit_note_with_a_charge_that_its_sale_did_not_hold(self):
-        self.sold = [VAT]
         self.refusal(VAT, DELIVERY, back=True)
         # What a shop keeps back of the refund
         kept = row('رسوم إعادة', 'Sales - C', -10.0)
         self.assertIn('takes 10.00 SAR off', str(self.refusal(VAT, kept, back=True)))
         self.refusal(VAT, DELIVERY, back=True, return_against=None)
+        # Nor one that gives a delivery back without the VAT that its sale had on it
+        self.sold['SINV-1'] = sale(DELIVERY, vat_over(1, 12.75))
+        self.refusal(VAT, DELIVERY, back=True)
 
     def test_an_invoice_that_is_already_submitted_needs_a_credit_note(self):
         # «Fix Rejection» makes the XML again of a sale that ZATCA refused
@@ -652,7 +835,7 @@ class TestTheTemplates(unittest.TestCase):
                 html = json.loads(paper.read_text(encoding='utf-8'))['html']
                 order = (
                     '{% for charge in charges.rows %}',
-                    '(doc.net_total | abs) + charges.total',
+                    'doc.net_total * (-1 if doc.is_return else 1) + charges.total',
                     '(doc.total_taxes_and_charges | abs) - charges.total',
                 )
                 self.assertEqual(sorted(map(html.index, order)), list(map(html.index, order)))
