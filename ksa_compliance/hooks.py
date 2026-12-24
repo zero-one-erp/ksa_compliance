@@ -72,6 +72,7 @@ jinja = {
         'frappe.utils.data.rounded',
         'ksa_compliance.jinja.get_phase_2_print_format_details',
         'ksa_compliance.jinja.get_item_wise_tax_details',
+        'ksa_compliance.output_models.charges.declared_charges',
     ],
 }
 
@@ -302,6 +303,9 @@ export_python_type_annotations = True
 # default beside another Active unit: an app declares
 #   zatca_may_move_default_unit = ['<app>.<module>.<fn>']
 # fn() -> bool for the session (zerone_business: the platform owner only). Any yes allows; with none declared, nobody may.
+
+# A charge that a Phase 2 invoice's XML declares prints before the VAT on zerone_print's papers too (D-20261224-904)
+zerone_print_declared_charges = ['ksa_compliance.output_models.charges.declared_charges']
 
 # Every table ksa_compliance defines changes only through its document (ZR-2187, ZerOne): the buyer's IDs on a Customer
 # (custom_additional_ids: the CR zerone_business checks, the IDs ZATCA's XML and the print read), the seller's IDs on a

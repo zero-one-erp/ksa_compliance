@@ -19,29 +19,12 @@ from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
 from frappe.utils import flt, rounded
 
+from . import charges as document_charges
+from .charges import line_tax_rates
 from .service import get_right_fieldname, update_result
 from .prepayment_invoice.prepayment_invoice_factory import prepayment_invoice_factory_create
 
 from .tax import create_tax_categories, create_allowance_charge, create_tax_total, payable_rounding, reconcile_tax_total
-
-
-def line_tax_rates(doc: SalesInvoice) -> dict[str, list[float]]:
-    """Each invoice line's own VAT rates (one per tax row), by the line's row name.
-
-    Read from ERPNext's Item Wise Tax Detail rows (`item_wise_tax_details`: one per line and tax row, the rate ERPNext
-    taxed that line at, from the line's own Item Tax Template). Not from the line's `tax_rate` / `tax_amount`: ERPNext's
-    regional `update_itemised_tax_data` fills those per item code, so every line of an item carries the rate of its
-    first line. One item on a 15% line and two 0% lines then had its 0% lines divided by 1.15, and the XML stated
-    38.66 / 42.58 for a bill of 40.54 / 44.46 (BR-CO-13, BR-CO-15). Empty when the invoice has no such rows.
-    """
-    taxes = {tax.name: tax for tax in doc.get('taxes') or []}
-    rates: dict[str, list[float]] = {}
-    for detail in doc.get('item_wise_tax_details') or []:
-        tax = taxes.get(detail.get('tax_row'))
-        if tax is not None and tax.get('category') == 'Valuation':  # as ERPNext's get_itemised_tax leaves them out
-            continue
-        rates.setdefault(detail.get('item_row'), []).append(flt(detail.get('rate')))
-    return rates
 
 
 def line_tax(item, own_rates: dict[str, list[float]]) -> tuple[float, float]:
@@ -758,10 +741,15 @@ class Einvoice:
             amount_with_qty = abs(
                 flt(abs(item.amount) / (1 + (tax_percent / 100)), 2) if is_tax_included else item.amount
             )
+            own_amount = document_charges.before_the_charges(doc, item)
+            if own_amount is not None and amount_with_qty:
+                discount_with_qty = flt(discount_with_qty * own_amount / amount_with_qty, 2)
+                amount_with_qty = own_amount
             net_amount_with_qty = abs(item.net_amount)
             rate_without_qty = abs(item.rate)
             item_data = {
                 'idx': item.idx,
+                'row': item.name,
                 'qty': abs(item.qty),
                 'uom': item.uom,
                 'item_code': item.item_code,
@@ -937,15 +925,26 @@ class Einvoice:
                 )
             )
 
-        is_tax_included = self.sales_invoice_doc.taxes[0].get(
+        # The VAT's own row: a charge can stand above it, and an amount is never included in the prices
+        vat_rows, _charges = document_charges.split(self.sales_invoice_doc)
+        is_tax_included = (vat_rows or self.sales_invoice_doc.taxes)[0].get(
             get_right_fieldname('included_in_print_rate', self.sales_invoice_doc.doctype)
         )
         self.append_to_item_lines(item_lines, is_tax_included, self.sales_invoice_doc)
         tax_categories = create_tax_categories(self.sales_invoice_doc, item_lines, is_tax_included)
         tax_total = create_tax_total(tax_categories)
+        charges = document_charges.declare(self.sales_invoice_doc, tax_categories, tax_total)
+        if charges:
+            for field in ('total_taxes_and_charges', 'base_total_taxes_and_charges'):
+                self.result['invoice'][field] = document_charges.vat_total(self.sales_invoice_doc, field)
+        self.result['invoice']['charges'] = charges
+        self.result['invoice']['charges_total'] = rounded(sum(charge.amount for charge in charges), 2)
+        rounded_parts = len(item_lines) + len(charges)
         if self.sales_invoice_doc.doctype != 'Payment Entry':
             # The subtotals add up to the VAT the XML states (BR-CO-14, BR-CO-15); a Payment Entry's is computed below.
-            reconcile_tax_total(tax_total, abs(self.result['invoice'].get('total_taxes_and_charges') or 0.0), len(item_lines))
+            reconcile_tax_total(
+                tax_total, abs(self.result['invoice'].get('total_taxes_and_charges') or 0.0), rounded_parts
+            )
         self.result['invoice']['tax_total'] = tax_total
         allowance_charge = create_allowance_charge(self.sales_invoice_doc, tax_total)
         self.result['invoice']['allowance_charge'] = allowance_charge
@@ -970,7 +969,9 @@ class Einvoice:
         self.result['invoice']['line_extension_amount'] = sum(it['amount'] for it in item_lines)
         self.compute_invoice_discount_amount()
         self.result['invoice']['net_total'] = (
-            self.result['invoice']['line_extension_amount'] - self.result['invoice']['allowance_total_amount']
+            self.result['invoice']['line_extension_amount']
+            - self.result['invoice']['allowance_total_amount']
+            + self.result['invoice']['charges_total']
         )
         if self.sales_invoice_doc.doctype == 'Payment Entry':
             if self.sales_invoice_doc.taxes[0].included_in_paid_amount:
@@ -986,7 +987,7 @@ class Einvoice:
                 self.result['invoice']['grand_total'],
                 self.sales_invoice_doc.grand_total,
                 self.sales_invoice_doc.rounding_adjustment,
-                len(item_lines),
+                rounded_parts,
             )
 
         self.result['invoice']['payable_amount'] = self.result['invoice']['grand_total'] + rounding_adjustment
