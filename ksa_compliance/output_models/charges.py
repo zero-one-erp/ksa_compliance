@@ -159,7 +159,7 @@ def _judge(doc, percents: dict) -> frappe._dict:
         amount = sign * tax_rows.amount(charge)
         if amount < 0:
             judged.below.append(charge)
-        elif amount > 0:
+        elif amount > 0 and doc.items:  # a till's cart has none at first
             over = [row for row in vat if is_on(row, charge)]
             spread.append((charge, _parts(doc, charge, over, judged.goods, percents)))
 
