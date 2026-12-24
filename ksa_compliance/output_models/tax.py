@@ -11,6 +11,7 @@ from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
 from ksa_compliance.invoice import get_zatca_discount_reason_for_allowance
 
+from ksa_compliance import tax_rows
 from ksa_compliance.translation import ft
 from ksa_compliance.throw import fthrow
 
@@ -38,9 +39,7 @@ def create_tax_categories(doc: SalesInvoice | PaymentEntry, item_lines: list, is
                     tax_category_id=tax_category_id,
                 )
             )
-        tax_category_percent = frappe.db.get_value(
-            'Sales Taxes and Charges', {'parent': sales_taxes_and_charges_template}, 'rate'
-        )
+        tax_category_percent = template_rate(sales_taxes_and_charges_template)
 
         tax_category_id = map_tax_category(tax_category_id=tax_category_id)
         tax_category = TaxCategory(
@@ -63,9 +62,7 @@ def create_tax_categories(doc: SalesInvoice | PaymentEntry, item_lines: list, is
                 'Sales Taxes and Charges Template', sales_taxes_and_charges_template, 'tax_category'
             )
             zatca_tax_category = map_tax_category(tax_category_id=tax_category_id)
-            tax_category_percent = frappe.db.get_value(
-                'Sales Taxes and Charges', {'parent': sales_taxes_and_charges_template}, 'rate'
-            )
+            tax_category_percent = template_rate(sales_taxes_and_charges_template)
         else:
             zatca_tax_category = map_tax_category(item_tax_template_id=row.item_tax_template)
             tax_category_percent = frappe.db.get_value(
@@ -82,6 +79,18 @@ def create_tax_categories(doc: SalesInvoice | PaymentEntry, item_lines: list, is
         )
         tax_category_by_items_cls.items.append(row)
     return tax_category_map
+
+
+def template_rate(template: str) -> float | None:
+    """The VAT rate of a taxes template: its VAT row's, not that of a charge beside it."""
+    rows = frappe.get_all(
+        'Sales Taxes and Charges',
+        filters={'parenttype': 'Sales Taxes and Charges Template', 'parent': template},
+        fields=['charge_type', 'description', 'account_head', 'rate', 'tax_amount'],
+        order_by='idx',
+    )
+    vat, _charges = tax_rows.split(rows)
+    return (vat or rows)[0].rate if rows else None
 
 
 def check_item_tax_template(doc: SalesInvoice, item_lines: list, sales_taxes_and_charges_template: str) -> None:
