@@ -41,6 +41,26 @@ def _invoice(name, posted_at: datetime.datetime, customer=CUSTOMER, company=COMP
     doc.db_insert()
 
 
+def _taxes(invoice, *rows):
+    """The invoice's taxes table: (description, account, amount, rate), and ERPNext's one total of it."""
+    for idx, (description, account, amount, rate) in enumerate(rows, 1):
+        doc = frappe.new_doc('Sales Taxes and Charges')
+        doc.name, doc.parent, doc.parenttype, doc.parentfield = f'{invoice}-TAX-{idx}', invoice, 'Sales Invoice', 'taxes'
+        doc.idx, doc.description, doc.account_head, doc.rate = idx, description, account, rate
+        doc.charge_type = 'On Net Total' if rate else 'Actual'
+        doc.tax_amount = doc.tax_amount_after_discount_amount = amount
+        doc.base_tax_amount = doc.base_tax_amount_after_discount_amount = amount
+        doc.db_insert()
+    frappe.db.set_value('Sales Invoice', invoice, 'total_taxes_and_charges', sum(row[2] for row in rows))
+
+
+def _account(name, account_type, root_type):
+    doc = frappe.new_doc('Account')
+    doc.name, doc.account_name, doc.company = name, name, COMPANY
+    doc.account_type, doc.root_type = account_type, root_type
+    doc.db_insert()
+
+
 def _prepayment(name, posted_at: datetime.datetime, customer=CUSTOMER, company=COMPANY, prepayment=1):
     doc = frappe.new_doc('Payment Entry')
     doc.name, doc.company, doc.payment_type, doc.party_type = name, company, 'Receive', 'Customer'
@@ -1985,3 +2005,25 @@ class TestIntegrationDetailsReport(_SendingTestCase):
     def test_the_summary_counts_the_chosen_days_only(self):
         # the to date ran a day over here too; the next day's rejection is not counted
         self.assertEqual(self._summary(COMPANY), {'Rejected': 1, 'Accepted': 1})
+
+    def test_a_delivery_charge_is_no_vat_in_either_report(self):
+        # D-20261223-909: 11.25 of VAT and a delivery charge of 10.00 were one «VAT» of 21.25 in both
+        vat, delivery = '_ZS VAT 15% - Z', '_ZS Delivery - Z'
+        _account(vat, 'Tax', 'Liability')
+        _account(delivery, 'Income Account', 'Income')
+        self.addCleanup(frappe.clear_document_cache, 'Account', vat)
+        self.addCleanup(frappe.clear_document_cache, 'Account', delivery)
+        _taxes('_ZS-RPT-IN', ('VAT 15%', vat, 11.25, 15), ('رسوم توصيل', delivery, 10, 0))
+        _taxes('_ZS-RPT-OLD-GEN', ('VAT 15%', vat, 4.5, 15))
+        self.assertEqual(self._vat('details', 'invoice_id'), {'_ZS-RPT-IN': 11.25, '_ZS-RPT-OLD-GEN': 4.5})
+        self.assertEqual(self._vat('summary', 'integration_status'), {'Rejected': 11.25, 'Accepted': 4.5})
+
+    def _vat(self, which, by):
+        """The «VAT» column of one of the two reports on the day, by its rows' `by`."""
+        name = f'zatca_integration_{which}'
+        report = frappe.get_module(f'ksa_compliance.ksa_compliance.report.{name}.{name}')
+        day = str(self.day.date())
+        days = {'from_date_filter': day, 'to_date_filter': day}
+        filters = {**days, 'company_filter': COMPANY, 'integration_status_filter': 'All'}
+        _columns, data, *_rest = report.execute(filters)
+        return {row[by]: float(row['total_taxes_and_charges']) for row in data}

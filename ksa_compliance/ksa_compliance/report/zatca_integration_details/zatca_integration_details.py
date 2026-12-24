@@ -3,7 +3,10 @@
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 from datetime import datetime
+
+from ksa_compliance.invoice import charges_beside_vat_by_invoice
 
 
 def refuse_unreadable_company(company) -> None:
@@ -97,7 +100,7 @@ def get_zatca_integration_details_data(filters):
     # invoices of every company, every date and every generation; and the to date ran a day over (posting_date is a
     # date). One parenthesised condition now, under the company, the dates and the latest record.
 
-    return frappe.db.sql(
+    rows = frappe.db.sql(
         query=query,
         values={
             'from_date': filters['from_date_filter'],
@@ -107,6 +110,23 @@ def get_zatca_integration_details_data(filters):
         },
         as_dict=1,
     )
+    # ZerOne: the VAT, without a delivery or service charge, as the invoice's QR and its paper state it
+    charges = charges_beside_vat_by_invoice(invoices_of(filters))
+    for row in rows:
+        leave_out_of_vat(row, charges.get(row.invoice_id))
+    return rows
+
+
+def invoices_of(filters) -> dict:
+    """The sales invoices of the report's company and days."""
+    days = [filters['from_date_filter'], filters['to_date_filter']]
+    return {'company': filters['company_filter'], 'posting_date': ['between', days]}
+
+
+def leave_out_of_vat(row, charges) -> None:
+    """Take what is no VAT off a row's «VAT» (`total_taxes_and_charges`), to the 9 decimals the database keeps."""
+    if charges:
+        row.total_taxes_and_charges = flt(flt(row.total_taxes_and_charges) - charges, 9)
 
 
 def get_columns():

@@ -93,3 +93,50 @@ def charges_beside_vat(doc) -> float:
     (`tax_rows`), so that the QR code and the paper it is printed on say one VAT.
     """
     return sum(tax_rows.amount(row) for row in tax_rows.split(doc.get('taxes') or [])[1])
+
+
+def charges_beside_vat_by_invoice(filters, doctype: str = 'Sales Invoice', base: bool = False) -> dict[str, float]:
+    """``charges_beside_vat`` of each invoice that ``filters`` finds, by its name: what a report or a shift takes off the
+    `total_taxes_and_charges` it adds up. An invoice that holds no charge is not in it. ``base``: in the company's
+    currency. No permission is checked here: the caller adds up the invoices it may read.
+    """
+    table, prefix = 'Sales Taxes and Charges', 'base_' if base else ''
+    # A row alone on an account typed Tax is the VAT whatever it says (`tax_rows.split`), so those invoices are not read
+    typed_tax = frappe.get_all('Account', filters={'account_type': 'Tax'}, pluck='name')
+    names = frappe.get_all(
+        doctype,
+        filters=filters,
+        or_filters=[[table, 'idx', '>', 1], [table, 'account_head', 'not in', typed_tax]],
+        pluck='name',
+        distinct=True,
+    )
+    if not names:
+        return {}
+    sales = {}
+    for row in frappe.get_all(
+        table,
+        filters={'parenttype': doctype, 'parent': ['in', names]},
+        fields=[
+            'parent',
+            'charge_type',
+            'description',
+            'account_head',
+            'rate',
+            f'{prefix}tax_amount as tax_amount',
+            f'{prefix}tax_amount_after_discount_amount as tax_amount_after_discount_amount',
+        ],
+        order_by='',
+    ):
+        sales.setdefault(row.parent, []).append(row)
+    charges, told = {}, {}
+    for name, rows in sales.items():
+        # The rule reads a row's words, account and rate, and of its amount only whether there is one. A shop's sales carry
+        # the rows of a few templates, so it is asked once for each kind of sale: a busy month is thousands of them.
+        kind = tuple((row.charge_type, row.description, row.account_head, row.rate, not row.tax_amount) for row in rows)
+        if kind not in told:
+            beside = tax_rows.split(rows)[1]
+            told[kind] = [any(row is charge for charge in beside) for row in rows]
+        amount = sum(tax_rows.amount(row) for row, is_charge in zip(rows, told[kind]) if is_charge)
+        if amount:
+            charges[name] = amount
+    return charges
