@@ -12,10 +12,10 @@ import re
 import frappe
 from frappe.utils import flt
 
-# What a row calls itself, in its description or its account's name. VAT is a word of its own («Vatable» too), or a part of
-# one that its capitals tell («InputVAT», «OutputVat», «OUTPUTVAT»): «Private delivery» and «Renovation» hold «vat».
+# What a row calls itself, in its description or its account's name. VAT is a word of its own, or a part of one that its
+# capitals tell («InputVAT», «OutputVat», «OUTPUTVAT»): «Private delivery» and «Renovation» hold «vat».
 SAYS_VAT = re.compile(
-    r'(?<![A-Z])V(?:AT|at(?![a-z]))|V(?:AT|at)(?![A-Za-z])|(?i:(?<![a-z])v\.?a\.?t(?:able)?(?![a-z])|value[ -]added)'
+    r'(?<![A-Z])V(?:AT|at(?![a-z]))|V(?:AT|at)(?![A-Za-z])|(?i:(?<![a-z])v\.?a\.?t(?![a-z])|value[ -]added)'
     r'|قيم[ةه]\s+(?:ال)?مضاف[ةه]|(?<!\w)ض[\s.]+ق[\s.]+م(?![^\W\d])'
 )
 SAYS_TAX = re.compile(r'ضريب|ضرائب|(?i:(?<![a-z])tax(?:es)?(?![a-z]))')
@@ -29,12 +29,12 @@ A_CHARGE = re.compile(
     r'|(?i:service|charge|deliver|shipp|freight|courier|commission|retention|(?<![a-z])fees?(?![a-z]))'
 )
 # Where a row stops naming itself and speaks of the tax: «رسوم توصيل | شاملة ضريبة القيمة المضافة», «محتجز 10% | قبل
-# الضريبة», "Delivery | incl. VAT", "Delivery | (VAT included)".
+# الضريبة», "Delivery | incl. VAT", "Delivery | (VAT included)". What is subject to it may also be the VAT on what it names.
 SPEAKS_OF_IT = re.compile(
     r'(?<=\w)\W*(?:\+|\((?=[^)]*(?:شامل|مشمول|(?i:incl|excl)))|(?<!\w)و?(?:'
-    r'(?:ال)?(?:شامل|مشمول|خاضع|معف)|[متي]تضمن|[تي](?:شمل|خضع)'
-    r'|(?:قبل|بعد|بدون|دون|بلا|غير|عدا|باستثناء|بخلاف|زائد|مع|خارج|بما)(?!\w)'
-    r'|(?i:inc(?:lu?\w*)?|exc?(?:lu?\w*)?|before|after|with(?:out)?|outside|exempt\w*|subject|plus|no[nt]?)(?!\w)))'
+    r'(?P<subject>(?:ال)?خاضع|[تي]خضع|(?i:subject)(?!\w))|(?:ال)?(?:شامل|مشمول|معف)|[متي]تضمن|[تي]شمل'
+    r'|(?:قبل|بعد|بدون|دون|بلا|لا|غير|عدا|باستثناء|بخلاف|زائد|مع|خارج|بما)(?!\w)'
+    r'|(?i:inc(?:lu?\w*)?|exc?(?:lu?\w*)?|before|after|with(?:out)?|outside|exempt\w*|plus|no[nt]?)(?!\w)))'
 )
 # Saudi Arabia's VAT, in percent.
 VAT_RATE = 15
@@ -56,8 +56,9 @@ SIGNS = {
 
 
 def split(rows) -> tuple[list, list]:
-    """(the VAT rows, the other charges). The VAT is the rows most surely so on this document (``SIGNS``), whatever else is
-    on their own balance-sheet account and is no charge (``says``), and the tax's rows at 0%. The rest are charges."""
+    """(the VAT rows, the other charges). The VAT is the rows most surely so on this document (``SIGNS``) and the tax's
+    rows at 0%. On their own account, one typed Tax or another of the balance sheet, it is every other row too that is no
+    charge. The rest are charges."""
     names = _names(rows)
     said = [says(row, name) for row, name in zip(rows, names)]
     signs = [SIGNS[words][_place(row)] for row, words in zip(rows, said)]
@@ -104,7 +105,7 @@ def amount(row) -> float:
 def _names(rows) -> list:
     """What each row calls itself, in its description and its account's name. But a shop may keep its fees on the VAT's own
     account, whose name is not theirs: beside a row there of another name, one whose description names a charge is called
-    a charge. Where it goes on to speak of the tax it may be the VAT on what it names («خدمات خاضعة للضريبة»): then only
+    a charge. Where it says that this is subject to the tax («خدمات خاضعة للضريبة») it may be the VAT on it: then only
     beside a row that is surer than such words."""
     called = [_called(row.get('description')) for row in rows]
     named = {row.get('account_head') for row, name in zip(rows, called) if name != 'a charge'}
@@ -116,7 +117,8 @@ def _names(rows) -> list:
     names = []
     for row, name in zip(rows, called):
         words, head = str(row.get('description') or ''), row.get('account_head')
-        a_fee = name == 'a charge' and head in (sure if SPEAKS_OF_IT.search(words) else named)
+        about = SPEAKS_OF_IT.search(words)
+        a_fee = name == 'a charge' and head in (sure if about and about['subject'] else named)
         names.append(name if a_fee else _called(words, head))
     return names
 
