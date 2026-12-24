@@ -15,6 +15,10 @@ to a section with the version name.
   holds the same file for the paper, so release the two together. This app's own two Phase 1 papers print that VAT above
   their QR; a migrate brings them. An invoice whose only row is on a tax account keeps its QR to the byte. A Phase 2
   invoice is not changed: its QR is the signed XML's.
+- fix(zatca): **«VAT Amount» and «VAT Total Amount» of the two ZATCA integration reports leave out a delivery or service
+  charge** (D-20261223-909): a sale with 11.25 of VAT and a delivery charge of 10.00 read 21.25 there. Its net and its
+  total are as they were. `invoice.charges_beside_vat_by_invoice` says it of many sales in one read, for the reports of
+  the other apps.
 
 ## ZerOne 0.61.21 — 2026-12-25
 
