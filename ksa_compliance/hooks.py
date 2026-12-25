@@ -192,6 +192,8 @@ scheduler_events = {
         '*/5 * * * *': ['ksa_compliance.zatca_sending.dispatch_scheduled_sending'],
         # Alert before ZATCA's 24 hour reporting limit for simplified invoices
         '*/30 * * * *': ['ksa_compliance.zatca_sending.alert_near_reporting_limit'],
+        # Alert on a standard (B2B) tax invoice ZATCA has not cleared an hour after its issue (once per invoice)
+        '*/10 * * * *': ['ksa_compliance.zatca_sending.alert_uncleared_standard'],
     },
 }
 # "all": [

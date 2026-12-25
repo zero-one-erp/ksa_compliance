@@ -6,6 +6,10 @@ frappe.ui.form.on("Sales Invoice Additional Fields", {
         if (frm.doc.integration_status === 'Rejected' && !frm.doc.precomputed_invoice && frm.doc.is_latest) {
             frm.add_custom_button(__('Fix Rejection'), () => fix_rejection(frm), null, 'primary');
         }
+        // ZR-960: a cleared standard invoice whose cleared copy from ZATCA is not kept
+        if (frm.doc.cleared_copy === 'Cleared copy missing') {
+            frm.set_intro(__("ZATCA's cleared copy of this standard invoice is not kept (ZATCA already had it from an earlier send, or its answer had no usable copy). Until it is, the print shows the QR signed here, not the QR ZATCA stamped. See the Error Log."), 'red');
+        }
     },
     download_xml: function (frm) {
         window.open("/api/method/ksa_compliance.ksa_compliance.doctype.sales_invoice_additional_fields.sales_invoice_additional_fields.download_xml?id=" + frm.doc.name);

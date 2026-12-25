@@ -38,6 +38,9 @@ MAX_PAGE_LENGTH = 500
 HELD = 'held'
 SEND_LOCK_SECONDS = 300  # well above the API timeout (30 s) and the signing-free submit path
 ALERT_ROLES = ('Accounts Manager', 'System Manager')
+# Who hears of a tax invoice ZATCA has not cleared: «the accounts users» (owner D-20261124-1010 «z3 A»), a System
+# Manager only if they hold an accounts role too
+UNCLEARED_ALERT_ROLES = ('Accounts User', 'Accounts Manager')
 
 
 class ZatcaSendInProgress(frappe.ValidationError):
@@ -337,7 +340,8 @@ def send_now(invoice: str, invoice_doctype: str = 'Sales Invoice') -> dict:
     'integration_status', 'status_group', 'message'}: `sent` is true only when ZATCA accepted it; `outcome` is 'sent',
     'failed' (refused for good: Rejected, Clearance switched off) or 'retrying' (still pending; a later run tries again).
     `http_code` is ZATCA's HTTP answer (0: none); `reason_code` says why it stands there (rules.REASON_CODES, e.g.
-    'credentials_refused'), so a screen never reads the code out of the message (ZR-957)."""
+    'credentials_refused'), so a screen never reads the code out of the message (ZR-957), and `reason` says it in the
+    reader's language (reason_words; the screens' toast after «Send», owner D-20261124-1010 «zatcareason A»)."""
     return _send_now(invoice, invoice_doctype)
 
 
@@ -697,6 +701,7 @@ def _send_now(invoice: str, invoice_doctype: str) -> dict:
         'message': result['message'],
         'http_code': result['http_code'],
         'reason_code': result['reason_code'],
+        'reason': reason_words(result['reason_code']),
     }
 
 
@@ -933,16 +938,18 @@ def _held(invoice_doctype: str) -> tuple[str, ...]:
     return ('', *(row['invoice'] for row in openings.held_records() if row['doctype'] == invoice_doctype))
 
 
-def _latest_answers(siafs: list[str]) -> dict[str, dict]:
+def _latest_answers(siafs: list[str], with_message: bool = True) -> dict[str, dict]:
     """ZATCA's latest answer on record about each of these additional fields (its integration log): {siaf:
     {'http_code', 'message'}}. Read here only to derive the reason and the rule codes; the answer's text never
-    leaves this module."""
+    leaves this module. `with_message` False reads the HTTP code only ('message' None): a caller that needs no rule
+    codes (the not-cleared alert) never loads ZATCA's text."""
     if not siafs:
         return {}
     log = '`tabZATCA Integration Log`'
+    message = 'l.zatca_message' if with_message else 'null'
     rows = frappe.db.sql(
         f"""select l.invoice_additional_fields_reference as siaf, l.zatca_http_status_code as http_code,
-                l.zatca_message as message
+                {message} as message
             from {log} l
             join (select invoice_additional_fields_reference as ref, max(creation) as at from {log}
                 where invoice_additional_fields_reference in %(siafs)s group by invoice_additional_fields_reference) m
@@ -979,6 +986,36 @@ def reason_words(reason_code: str) -> str:
         ),
     }
     return words.get(reason_code, '')
+
+
+def invoice_reason(invoice_doctype: str, invoice: str) -> dict:
+    """Why an invoice's latest ZATCA record stands where it does, as the sending list says it (_status_row):
+    {'reason_code', 'reason', 'rule_codes', 'http_code'}, empty when it has no record. For a screen of one invoice
+    (zerone_business's invoice banner, owner D-20261124-1010 «zatcareason A»). Not whitelisted: its caller has already
+    checked that the reader may read the invoice. ZATCA's answer's text never leaves this module.
+
+    Not covered: a held invoice (an opening balance, or a note on one; openings.py). Its old waiting record gets the
+    words of its integration status here (e.g. «not sent yet»), not _status_row's openings.held_message, because the
+    held check builds the whole invoice (openings.is_held loads the document and the opening it returns) and this
+    answers from the record alone. The one caller asks openings.is_held first and shows its own «held» state, so it
+    never asks this for a held invoice; a new caller that may meet one must do the same (review N7 of PR 30)."""
+    none = {'reason_code': '', 'reason': '', 'rule_codes': [], 'http_code': None}
+    siaf = frappe.db.get_value(
+        SIAF,
+        {'sales_invoice': invoice, 'invoice_doctype': invoice_doctype, 'is_latest': 1},
+        ['name', 'integration_status', 'last_attempt'],
+        as_dict=True,
+    )
+    if not siaf:
+        return none
+    answer = _latest_answers([siaf.name]).get(siaf.name)
+    http_code = answer.get('http_code') if answer else None
+    reason_code = rules.send_reason(siaf.integration_status, http_code, attempted=bool(siaf.last_attempt))
+    codes = []
+    if reason_code in ('rejected', 'warnings') and answer:
+        codes = rules.rule_codes(answer.get('message'), warnings=reason_code == 'warnings')
+    words = reason_words(reason_code)
+    return {'reason_code': reason_code, 'reason': words, 'rule_codes': codes, 'http_code': http_code}
 
 
 def _status_row(
@@ -1285,10 +1322,31 @@ def alert_near_reporting_limit() -> None:
 
 def find_near_deadline(now: datetime.datetime) -> list:
     """Pending simplified additional fields not alerted on, issued between the lookback floor and the cutoff."""
+    return _find_not_alerted(now, rules.alert_cutoff(now), rules.PENDING_STATUSES, standard=False)
+
+
+def find_uncleared_standard(now: datetime.datetime) -> list:
+    """Standard additional fields not cleared (waiting or refused) and not alerted on, at least
+    UNCLEARED_ALERT_AFTER_HOURS past the later of the invoice's issue and the record's creation, the record made within
+    the lookback. The record's creation counts too: a backdated invoice, a prepayment (issued at its day's midnight) or
+    a Fix Rejection record is not «an hour old» the moment it is made, and one posted long ago is still alerted on."""
+    cutoff = now - datetime.timedelta(hours=rules.UNCLEARED_ALERT_AFTER_HOURS)
+    return _find_not_alerted(now, cutoff, rules.UNCLEARED_STATUSES, standard=True)
+
+
+def _find_not_alerted(now: datetime.datetime, cutoff: datetime.datetime, statuses: tuple, standard: bool) -> list:
+    """The latest additional fields of one invoice type (standard 01, simplified 02; BR-KSA-06) in one of the given
+    statuses, not alerted on yet. Simplified ones: issued between the lookback floor and the cutoff (ZATCA's 24 hour
+    limit runs from the issue). Standard ones: the later of the issue and the record's creation at or before the
+    cutoff, the record created after the floor (find_uncleared_standard; creation is indexed, so the query stays
+    bounded). One flag, deadline_alert_sent, serves both alerts: an invoice is of one type only. A refused standard
+    record is submitted (docstatus 1) and a waiting one is not; a cancelled one is never alerted on."""
     values = {
-        'cutoff': rules.alert_cutoff(now),
+        'cutoff': cutoff,
         'floor': now - datetime.timedelta(days=rules.ALERT_LOOKBACK_DAYS),
-        'pending': rules.PENDING_STATUSES,
+        'statuses': statuses,
+        'transaction': '01%' if standard else '02%',
+        'docstatus': (0, 1) if standard else (0,),
     }
     rows = []
     for doctype in ('Sales Invoice', 'POS Invoice', 'Payment Entry'):
@@ -1298,14 +1356,19 @@ def find_near_deadline(now: datetime.datetime) -> list:
             if doctype == 'Payment Entry'
             else f'timestamp({inv}.posting_date, {inv}.posting_time)'
         )
+        if standard:
+            window = f'greatest({issued}, siaf.creation) <= %(cutoff)s and siaf.creation >= %(floor)s'
+        else:
+            window = f'{issued} <= %(cutoff)s and {issued} >= %(floor)s'
         rows += frappe.db.sql(
             f"""select siaf.name as siaf, siaf.invoice_doctype, siaf.sales_invoice, siaf.precomputed_invoice,
-                    siaf.business_settings, {inv}.name as invoice, {inv}.company, {issued} as issued_at
+                    siaf.business_settings, siaf.integration_status, siaf.last_attempt, {inv}.name as invoice,
+                    {inv}.company, {issued} as issued_at
                 from `tab{SIAF}` siaf join {inv} on {inv}.name = siaf.sales_invoice
                 where siaf.invoice_doctype = {frappe.db.escape(doctype)} and siaf.is_latest = 1
-                    and siaf.docstatus = 0 and ifnull(siaf.deadline_alert_sent, 0) = 0
-                    and siaf.integration_status in %(pending)s and siaf.invoice_type_transaction like '02%%'
-                    and {issued} <= %(cutoff)s and {issued} >= %(floor)s
+                    and siaf.docstatus in %(docstatus)s and ifnull(siaf.deadline_alert_sent, 0) = 0
+                    and siaf.integration_status in %(statuses)s and siaf.invoice_type_transaction like %(transaction)s
+                    and {window}
                 order by issued_at""",
             values,
             as_dict=True,
@@ -1313,11 +1376,12 @@ def find_near_deadline(now: datetime.datetime) -> list:
     return rows
 
 
-def alert_recipients(company: str, invoice_doctype: str) -> list[str]:
-    """Enabled system users with an alert role whose Company user permissions for `invoice_doctype` allow `company`."""
+def alert_recipients(company: str, invoice_doctype: str, roles: tuple[str, ...] = ALERT_ROLES) -> list[str]:
+    """Enabled system users with one of `roles` (the 24 hour alert's ALERT_ROLES by default) whose Company user
+    permissions for `invoice_doctype` allow `company`."""
     users = frappe.get_all(
         'Has Role',
-        filters={'role': ['in', ALERT_ROLES], 'parenttype': 'User'},
+        filters={'role': ['in', roles], 'parenttype': 'User'},
         pluck='parent',
         distinct=True,
     )
@@ -1348,6 +1412,104 @@ def _notify(row, users: list[str], now: datetime.datetime) -> None:
             type='Alert',
             document_type=row.invoice_doctype,
             document_name=row.invoice,
+            from_user='Administrator',
+        ),
+        users,
+    )
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# The not-cleared tax invoice alert
+
+
+def alert_uncleared_standard() -> None:
+    """Notifies the accounts users (UNCLEARED_ALERT_ROLES, with read access to the company's invoices of that doctype),
+    once per invoice, about standard (B2B) tax invoices ZATCA has not cleared, waiting or refused, an hour after they
+    were issued and their record made (find_uncleared_standard), with the reason (reason_words). The buyer gets a tax
+    invoice only once it is cleared. The 24 hour alert's notification path and once-only flag. Grouped per company and
+    invoice doctype: when one run finds more than UNCLEARED_ALERTS_EACH_UP_TO in a group (a ZATCA outage), the group
+    gets one alert. Each row is flagged as its alert is made, so a later failure never repeats an earlier alert. The
+    alert carries only the invoice, its time and our own reason words: never ZATCA's answer, the XML or a credential
+    (only the HTTP code of ZATCA's latest answer is read)."""
+    now = now_datetime()
+    groups: dict[tuple[str, str], list] = {}
+    for row in find_uncleared_standard(now):
+        try:
+            if openings.is_held(row.invoice_doctype, row.invoice):
+                continue  # never sent (openings.py)
+        except Exception:
+            logger.error(f'Could not check {row.invoice_doctype} {row.invoice} ({row.siaf})', exc_info=True)
+            continue
+        groups.setdefault((row.company, row.invoice_doctype), []).append(row)
+    if not groups:
+        return
+    answers = _latest_answers([row.siaf for rows in groups.values() for row in rows], with_message=False)
+    for (company, invoice_doctype), rows in groups.items():
+        # One group's failure must not stop the rest; what was not alerted on stays unflagged for the next run
+        try:
+            users = alert_recipients(company, invoice_doctype, UNCLEARED_ALERT_ROLES)
+            if users and len(rows) > rules.UNCLEARED_ALERTS_EACH_UP_TO:
+                _notify_uncleared_together(rows, users)
+                _flag_alerted(rows)
+                continue
+            for row in rows:
+                try:
+                    if users:
+                        _notify_uncleared(row, users, answers.get(row.siaf))
+                    _flag_alerted([row])
+                except Exception:
+                    frappe.db.rollback()
+                    logger.error(f'Could not alert on {row.invoice_doctype} {row.invoice} ({row.siaf})', exc_info=True)
+        except Exception:
+            frappe.db.rollback()
+            logger.error(f'Could not alert on not-cleared tax invoices of {company} ({invoice_doctype})', exc_info=True)
+
+
+def _flag_alerted(rows: list) -> None:
+    for row in rows:
+        frappe.db.set_value(SIAF, row.siaf, 'deadline_alert_sent', 1, update_modified=False)
+    frappe.db.commit()
+
+
+def _issued_words(row) -> str:
+    return f'{get_datetime(row.issued_at):%d-%m-%Y %H:%M}'  # Western digits, as on the e-invoicing page
+
+
+def _notify_uncleared(row, users: list[str], answer: Optional[dict]) -> None:
+    from frappe.desk.doctype.notification_log.notification_log import make_notification_logs
+
+    http_code = answer.get('http_code') if answer else None
+    reason = reason_words(rules.send_reason(row.integration_status, http_code, attempted=bool(row.last_attempt)))
+    subject = _('ZATCA: tax invoice {0} was issued at {1} and ZATCA has not cleared it yet').format(
+        row.invoice, _issued_words(row)
+    )
+    if reason:
+        subject = f'{subject}. {reason}'
+    make_notification_logs(
+        frappe._dict(
+            subject=subject,
+            type='Alert',
+            document_type=row.invoice_doctype,
+            document_name=row.invoice,
+            from_user='Administrator',
+        ),
+        users,
+    )
+
+
+def _notify_uncleared_together(rows: list, users: list[str]) -> None:
+    from frappe.desk.doctype.notification_log.notification_log import make_notification_logs
+
+    oldest = min(rows, key=lambda row: get_datetime(row.issued_at))
+    subject = _(
+        'ZATCA: tax invoices ZATCA has not cleared an hour after their issue: {0}; the oldest is {1}, issued at {2}'
+    ).format(len(rows), oldest.invoice, _issued_words(oldest))
+    make_notification_logs(
+        frappe._dict(
+            subject=subject,
+            type='Alert',
+            document_type=oldest.invoice_doctype,
+            document_name=oldest.invoice,
             from_user='Administrator',
         ),
         users,
