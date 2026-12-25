@@ -89,6 +89,11 @@ class TestZatcasAnswerIsNotLogged(ZeroneSiteTestCase):
         self.assertIn(BUYER, result.err_value)  # still shown to whoever onboards, as before
         self._assert_not_logged('\n'.join(str(call) for call in logger.mock_calls), BUYER)
 
+    def test_loggable_error_keeps_short_parsed_messages(self):
+        self.assertEqual(api.loggable_error('Invalid OTP', _response(400, '{"errors": ["Invalid OTP"]}')), 'Invalid OTP')
+        self.assertEqual(len(api.loggable_error('x' * 5000, None)), api.MAX_LOGGED_ERROR)
+        self.assertEqual(api.loggable_response(None), 'none')
+
 
 class TestDownloadsCheckTheRecord(ZeroneSiteTestCase):
     USER = '_zl-reader@example.invalid'
