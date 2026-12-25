@@ -47,7 +47,8 @@ def download_xml(id: str):
     Frappe doesn't know how to display an XML field without escaping it, so we made the field hidden. The only way
     for users to view the XML is to download it through this endpoint
     """
-    frappe.has_permission('ZATCA Precomputed Invoice', throw=True)
+    # The record itself, so user permissions apply (ZR-2710), not only the doctype-level read right
+    frappe.has_permission('ZATCA Precomputed Invoice', doc=id, throw=True)
 
     doc = cast(ZATCAPrecomputedInvoice, frappe.get_doc('ZATCA Precomputed Invoice', id))
 
