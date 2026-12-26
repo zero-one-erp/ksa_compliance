@@ -206,6 +206,30 @@ def clear_invoice(
     )
 
 
+# ZR-2707: ZATCA's answer is never written to the ksa log. A clearance answer carries the whole cleared invoice (buyer,
+# lines, amounts) and the integration log already keeps every answer in the database, behind its permissions; the
+# log file keeps what tells one failure from another: the HTTP code, the size and ZATCA's parsed error codes.
+MAX_LOGGED_ERROR = 1000
+
+
+def loggable_response(response: Response | None) -> str:
+    """What the ksa log may say of a ZATCA answer: its HTTP code and size, never its body."""
+    if response is None:
+        return 'none'
+    size = len(response.text or '')
+    return f'HTTP {response.status_code}, {size} characters (the answer is kept only in the integration log)'
+
+
+def loggable_error(error: object, response: Response | None) -> str:
+    """What the ksa log may say of an error built from a ZATCA answer: the parsed message (error codes, an exception's
+    one line), never the answer itself, which a ReportOrClearInvoiceError carries and a CSID error may be."""
+    message = error.error if isinstance(error, ReportOrClearInvoiceError) else str(error)
+    body = (response.text or '') if response is not None else ''
+    if body and body.strip() and body.strip() in message:
+        return f'(ZATCA\'s answer, {len(body)} characters, not logged)'
+    return message[:MAX_LOGGED_ERROR]
+
+
 TOk = TypeVar('TOk')
 TError = TypeVar('TError')
 
@@ -240,17 +264,16 @@ def api_call(
         return Ok(result_builder(response.json(), response.text)), response.status_code
     except HTTPError as e:
         error = error_builder(e.response, e)
-        logger.error(f'An HTTP error occurred: {error}')
-        if e.response.text:
-            logger.info(f'Response: {e.response.text}')
+        logger.error(f'An HTTP error occurred: {loggable_error(error, e.response)}')
+        logger.info(f'Response: {loggable_response(e.response)}')
 
         return Err(error), response.status_code
     except Exception as e:
         error = error_builder(response, e)
-        logger.error(f'An unexpected error occurred: {error}', exc_info=e)
+        logger.error(f'An unexpected error occurred: {loggable_error(error, response)}', exc_info=e)
         status_code = 0
         if response is not None:
-            logger.info(f'Response: {response.text}')
+            logger.info(f'Response: {loggable_response(response)}')
             status_code = response.status_code
         if 200 <= status_code < 300:
             # ZATCA answered «OK» but its answer could not be read (ZR-469): nothing tells what it took. Code 0 (no

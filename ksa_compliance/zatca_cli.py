@@ -14,7 +14,7 @@ import frappe
 
 # noinspection PyProtectedMember
 from frappe import _
-from ksa_compliance import logger
+from ksa_compliance import log_safety, logger
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
 from ksa_compliance.zatca_cli_setup import download_with_progress, extract_archive
@@ -220,7 +220,7 @@ def generate_csr(
     if simulation:
         args.append('-s')
     result = run_command(zatca_cli_path, args, java_home=java_home)
-    logger.info(result.msg)
+    logger.info(log_safety.capped(result.msg))  # ZR-2715: the CLI's output, capped
     result.throw_if_failure()
     with open(csr_path, 'rt') as file:
         csr = file.read()
@@ -238,7 +238,7 @@ def sign_invoice(
         ['sign', '-b', base_path, '-o', signed_invoice_path, '-c', cert_path, '-k', private_key_path, invoice_path],
         java_home=java_home,
     )
-    logger.info(result.msg)
+    logger.info(log_safety.capped(result.msg))  # ZR-2715: the CLI's output, capped
     result.throw_if_failure()
     with open(signed_invoice_path, 'rt') as file:
         signed_invoice = file.read()
@@ -254,7 +254,7 @@ def validate_invoice(
         ['validate', '-b', base_path, '-c', cert_path, '-p', previous_invoice_hash, invoice_path],
         java_home=java_home,
     )
-    logger.info(result.msg)
+    logger.info(log_safety.capped(result.msg))  # ZR-2715: the CLI's output, capped
     result.throw_if_failure()
     return ValidationResult.from_json(result.data)
 
@@ -324,6 +324,6 @@ def convert_to_pdf_a3_b(
         ['convert-pdf', '-i', invoice_id, '-x', invoice_xml, pdf],
         java_home=java_home,
     )
-    logger.info(result.msg)
+    logger.info(log_safety.capped(result.msg))  # ZR-2715: the CLI's output, capped
     result.throw_if_failure()
     return result.data['filePath']
