@@ -512,6 +512,13 @@ An opening balance carries no tax and is not sent to the authority. Opening bala
 {0} is an opening balance or a note on one: it is not sent to the authority.,{0} رصيد افتتاحي أو إشعار على رصيد افتتاحي: لا يُرسل إلى الهيئة.
 E-invoicing cannot be switched on yet. Opening invoices still in draft for {0}: {1}. Submit them first; ZerOne support helps with one that cannot be submitted or is not needed. They are in the list {2}. The first ones: {3},لا يمكن تفعيل الفوترة الإلكترونية بعد. عدد الفواتير الافتتاحية التي ما زالت مسودات في {0}: {1}. اعتمدها أولًا، ودعم ZerOne يساعدك في أي مسودة لا يمكن اعتمادها أو لا تحتاجها. تجدها في قائمة {2}. أولها: {3}
 "This invoice takes a discount after VAT, so its e-invoice would state a wrong amount to pay. Untick «Is Cash or Non Trade Discount», then submit it again.",في هذه الفاتورة خصم بعد الضريبة، فتذكر فاتورتها الإلكترونية مبلغًا مستحقًا غير صحيح. أزل علامة «هل هو نقداً أم خصم غير تجاري؟» ثم اعتمدها من جديد.
+"The taxes table holds {0} without VAT, and the authority refuses such an invoice.",{0} في جدول الضرائب بلا ضريبة، والهيئة ترفض هذه الفاتورة.
+"Remove it from the table and add it to the items as a service, then submit the invoice.",احذفها من الجدول وأضفها إلى الأصناف خدمةً، ثم اعتمد الفاتورة.
+"{0} in the taxes table takes {1} off the invoice, and an e-invoice has no place for that.",{0} في جدول الضرائب ينقص {1} من الفاتورة، ولا مكان لذلك في الفاتورة الإلكترونية.
+"Remove the row, and if it is a discount enter it as one, then submit the invoice.",احذف السطر، وإن كان خصمًا فاكتبه في خانة الخصم، ثم اعتمد الفاتورة.
+Invoice not submitted,لم تُعتمد الفاتورة
+Invoice not sent again,لم تُرسل الفاتورة من جديد
+"This invoice is already submitted: issue a credit note for it, then a new invoice without that row.",هذه الفاتورة معتمدة: أصدر لها إشعارًا دائنًا، ثم فاتورة جديدة بلا هذا السطر.
 "{0} chose the ZATCA unit {1} for {2}, but it is not an active ZATCA unit of {3}.",اختار {0} وحدة الفوترة الإلكترونية {1} للفاتورة {2}، لكنها ليست وحدة نشطة لدى {3}.
 "{0} already has the active ZATCA unit {1} with the same unit name or serial. Give this unit its own name and serial: each is a separate device at ZATCA, with its own counter and certificate.",لدى {0} وحدة فوترة إلكترونية نشطة {1} بالاسم أو الرقم التسلسلي نفسه. أعطِ هذه الوحدة اسمًا ورقمًا تسلسليًا خاصين بها: فكل وحدة جهاز مستقل لدى الهيئة، بعدّاده وشهادته.
 "The ZATCA unit {0} is not active, so it cannot sign {1}.",وحدة الفوترة الإلكترونية {0} غير نشطة، فلا يمكنها توقيع {1}.
