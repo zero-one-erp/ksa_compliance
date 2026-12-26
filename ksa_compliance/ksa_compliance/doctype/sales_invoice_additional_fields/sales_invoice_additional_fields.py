@@ -42,6 +42,7 @@ from ksa_compliance.ksa_compliance.doctype.zatca_precomputed_invoice.zatca_preco
 from ksa_compliance.output_models.e_invoice_output_model import Einvoice
 from ksa_compliance.output_models.service import get_right_fieldname
 from ksa_compliance.return_reason import supply as supply_return_reason
+from ksa_compliance import log_safety
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
 from ksa_compliance.zatca_api import ReportOrClearInvoiceError, ReportOrClearInvoiceResult, ZatcaSendMode
@@ -302,9 +303,9 @@ class SalesInvoiceAdditionalFields(Document):
                         text_message += ft('Errors') + '\n'
                         html_message += f'<h4>{ft("Errors")}</h4>'
                         html_message += '<ul>'
-                        for code, error in validation_result.details.errors.items():
-                            html_message += f'<li><b>{html.escape(code)}</b>: {html.escape(error)}</li>'
-                            text_message += f'{code}: {error}\n'
+                        for code, problem in validation_result.details.errors.items():
+                            html_message += f'<li><b>{html.escape(code)}</b>: {html.escape(problem)}</li>'
+                            text_message += f'{code}: {problem}\n'
                         html_message += '</ul>'
 
                     if validation_result.details.warnings:
@@ -318,7 +319,8 @@ class SalesInvoiceAdditionalFields(Document):
 
                     frappe.log_error(
                         title=ft('ZATCA Validation Error'),
-                        message=text_message + '\n\n' + invoice_xml,
+                        # The XML's size and hash, never the XML: the invoice is not copied into the log (ZR-2713)
+                        message=text_message + '\n\nInvoice XML: ' + log_safety.text_summary(invoice_xml),
                         reference_doctype=self.invoice_doctype,
                         reference_name=self.sales_invoice,
                     )
@@ -866,7 +868,8 @@ def download_xml(id: str):
     Frappe doesn't know how to display an XML field without escaping it, so we made the field hidden. The only way
     for users to view the XML is to download it through this endpoint
     """
-    frappe.has_permission('Sales Invoice Additional Fields', throw=True)
+    # ZR-2708: the record itself, so user permissions apply, and the read right on its invoice: the XML is the invoice
+    _check_the_record_and_its_invoice(id, 'read')
 
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
     # The invoice in law: ZATCA's cleared copy once kept (ZR-960), else the signed XML
@@ -879,12 +882,33 @@ def download_xml(id: str):
     frappe.response.display_content_as = 'attachment'
 
 
+def _check_the_invoice(invoice_doctype: str | None, invoice: str | None, ptype: str) -> None:
+    """The right on the invoice a record is for, its user permissions included (ZR-2708, ZR-2711, ZR-2712). The
+    record's link to it is dynamic, so a check on the record never sees a user permission on the invoice. Both links
+    are required fields: a record missing either is refused, never checked at the doctype level only."""
+    if not invoice_doctype or not invoice:
+        frappe.throw(_('Not permitted'), frappe.PermissionError)
+    frappe.has_permission(invoice_doctype, ptype, doc=invoice, throw=True)
+
+
+def _check_the_record_and_its_invoice(id: str, ptype: str) -> None:
+    frappe.has_permission('Sales Invoice Additional Fields', doc=id, throw=True)
+    invoice_doctype, invoice = frappe.db.get_value(
+        'Sales Invoice Additional Fields', id, ['invoice_doctype', 'sales_invoice']
+    ) or (None, None)
+    _check_the_invoice(invoice_doctype, invoice, ptype)
+
+
 @frappe.whitelist()
 def fix_rejection(id: str, return_reason: str | None = None):
     """``return_reason``: for a credit or debit note that has none (return_reason.supply); not read otherwise."""
     frappe.has_permission('Sales Invoice Additional Fields', throw=True)
 
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
+    # ZR-2712: fixing a rejection makes and sends the invoice's e-invoice again, so it needs the right that issued it,
+    # on this invoice itself (its user permissions included): submit, as zerone_theme's own gate asks. The read above
+    # stays doctype-level: the theme grants it for this one call, and a record-level read would not see that grant.
+    _check_the_invoice(siaf.invoice_doctype, siaf.sales_invoice, 'submit')
     if siaf.precomputed_invoice:
         fthrow(ft('Cannot fix rejection for a precomputed invoice from Desk'))
 
@@ -989,10 +1013,13 @@ def check_pdf_a3b_support(id: str):
 
 @frappe.whitelist()
 def download_zatca_pdf(id: str, print_format: str = 'ZATCA Phase 2 Print Format', lang: str = 'en'):
-    frappe.has_permission('Sales Invoice Additional Fields', throw=True)
+    # The record itself, so user permissions apply (ZR-2708), not only the doctype-level read right
+    frappe.has_permission('Sales Invoice Additional Fields', doc=id, throw=True)
 
     siaf = cast(SalesInvoiceAdditionalFields, frappe.get_doc('Sales Invoice Additional Fields', id))
-    sales_invoice_doc = cast(SalesInvoice, frappe.get_doc('Sales Invoice', siaf.sales_invoice))
+    # ZR-2711: the invoice is printed, so the print right on the invoice itself, and as its own doctype
+    _check_the_invoice(siaf.invoice_doctype, siaf.sales_invoice, 'print')
+    sales_invoice_doc = frappe.get_doc(siaf.invoice_doctype, siaf.sales_invoice)
     settings = ZATCABusinessSettings.for_invoice(siaf.sales_invoice, siaf.invoice_doctype)
     # The PDF/A-3 embeds the invoice in law: ZATCA's cleared copy of a standard invoice once kept (ZR-960)
     xml_content = _legal_xml_or_throw(siaf)
@@ -1006,7 +1033,7 @@ def download_zatca_pdf(id: str, print_format: str = 'ZATCA Phase 2 Print Format'
     )
     with print_language(lang):
         frappe.get_print(
-            'Sales Invoice',
+            siaf.invoice_doctype,
             siaf.sales_invoice,
             print_format,
             doc=sales_invoice_doc,
@@ -1036,6 +1063,17 @@ def is_b2b_customer(customer: Customer) -> bool:
 
 @frappe.whitelist()
 def get_zatca_integration_status(invoice_id: str, doctype: Literal['Sales Invoice', 'POS Invoice', 'Payment Entry']):
+    # ZR-2709: only for whoever may read the invoice itself (its callers are ksa's Sales Invoice and Payment Entry
+    # forms, opened by such a user); the status read below needs no right on this record doctype. An invoice that does
+    # not exist (a new, unsaved one) and one the user may not read get the same empty answer, with no message, so the
+    # answer never tells whether a name exists.
+    if doctype not in ('Sales Invoice', 'POS Invoice', 'Payment Entry'):
+        frappe.throw(_('Not permitted'), frappe.PermissionError)
+    frappe.response['integration_status'] = ''
+    if not invoice_id or not frappe.db.exists(doctype, invoice_id):
+        return
+    if not frappe.has_permission(doctype, 'read', doc=invoice_id):  # without throw: no message either
+        return
     integration_status = frappe.db.get_value(
         'Sales Invoice Additional Fields',
         {'sales_invoice': invoice_id, 'invoice_doctype': doctype, 'is_latest': 1},

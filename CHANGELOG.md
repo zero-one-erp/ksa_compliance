@@ -30,6 +30,18 @@ to a section with the version name.
   their QR; a migrate brings them. An invoice whose only row is on a tax account keeps its QR to the byte. A Phase 2
   invoice is not changed: its QR is the signed XML's.
 
+## ZerOne 0.61.21 — 2026-12-25
+
+For ZerOne 0.5.16. No migrate step: no field, no patch.
+
+- fix(zatca): **no ZATCA answer and no invoice XML in the logs; the downloads, the PDF, Fix Rejection and the status
+  check test the invoice itself** (ZR-2707..ZR-2715, #29). The ksa log keeps the HTTP code, the size and ZATCA's codes
+  and messages, never the whole answer (a clearance answer carries the cleared invoice); Error Log rows keep the size
+  and SHA-256 of an XML or an answer; the CLI output is capped. `download_xml` and `download_zatca_pdf` check the
+  record and the invoice (read, print), `fix_rejection` needs submit on the invoice, and
+  `get_zatca_integration_status` answers an empty status for an invoice that is missing or not readable. Return values
+  and signatures are unchanged.
+
 ## ZerOne 0.61.20 — 2026-12-21
 
 For ZerOne 0.5.13. A migrate adds the cleared-copy fields on Sales Invoice Additional Fields and runs two patches:
