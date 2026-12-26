@@ -4,7 +4,7 @@ from typing import Literal, List
 import frappe
 from frappe import _
 
-from ksa_compliance import logger
+from ksa_compliance import logger, tax_rows
 
 
 class InvoiceMode(Enum):
@@ -84,3 +84,12 @@ def get_zatca_discount_reason_for_allowance(name: str | None, reference: str = '
         logger.warning(f'Unknown ZATCA discount reason {name!r} on {where}: reported as {DEFAULT_DISCOUNT_REASON}')
         found = get_zatca_discount_reason_by_name(DEFAULT_DISCOUNT_REASON)
     return found
+
+
+def charges_beside_vat(doc) -> float:
+    """What the invoice's taxes and charges hold beside its VAT, in its own currency: a delivery, a service charge, a fee.
+
+    ERPNext adds them all up into `total_taxes_and_charges`. zerone_print splits a paper's totals by the same rule
+    (`tax_rows`), so that the QR code and the paper it is printed on say one VAT.
+    """
+    return sum(tax_rows.amount(row) for row in tax_rows.split(doc.get('taxes') or [])[1])
