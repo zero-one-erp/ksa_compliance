@@ -94,6 +94,10 @@ class ChargeCase(BillCase):
             }
         )
         counting.db_insert()
+        # The sandbox key is written under the site's zatca-files, which a test site does not have; nothing signs here
+        key = mock.patch.object(siaf_module.ZATCABusinessSettings, 'private_key_path', '/dev/null')
+        key.start()
+        self.addCleanup(key.stop)
         for target, name, value in (
             (siaf_module.ZATCABusinessSettings, 'for_invoice', {'return_value': self.settings}),
             (siaf_module.cli, 'sign_invoice', {'side_effect': Signed}),
