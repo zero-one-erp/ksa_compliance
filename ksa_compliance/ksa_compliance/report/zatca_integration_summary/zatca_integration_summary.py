@@ -2,12 +2,16 @@
 # For license information, please see license.txt
 from ksa_compliance.ksa_compliance.report.zatca_integration_details.zatca_integration_details import (
     get_pie_chart_data,
+    invoices_of,
+    leave_out_of_vat,
     refuse_unreadable_company,
 )
 
 import frappe
 from frappe import _
 from datetime import datetime
+
+from ksa_compliance.invoice import charges_beside_vat_by_invoice
 
 
 def execute(filters=None):
@@ -80,7 +84,7 @@ def get_zatca_integration_summary_data(filters):
             GROUP BY zi.integration_status
           """
 
-    return frappe.db.sql(
+    rows = frappe.db.sql(
         query=query,
         values={
             'from_date': filters['from_date_filter'],
@@ -89,3 +93,15 @@ def get_zatca_integration_summary_data(filters):
         },
         as_dict=1,
     )
+    # ZerOne: the VAT, without a delivery or service charge, each taken off the status its invoice is counted under
+    charges = charges_beside_vat_by_invoice({**invoices_of(filters), 'docstatus': 1})
+    if charges:
+        records = frappe.get_all(
+            'Sales Invoice Additional Fields',
+            filters={'sales_invoice': ['in', list(charges)], 'is_latest': 1},
+            fields=['sales_invoice', 'integration_status'],
+        )
+        for row in rows:
+            under = [r.sales_invoice for r in records if (r.integration_status or 'N/A') == row.integration_status]
+            leave_out_of_vat(row, sum(charges[name] for name in under))
+    return rows
