@@ -1,21 +1,24 @@
 from math import copysign
 
 import frappe
-from frappe.utils import rounded
+from frappe.utils import flt, rounded
 
 from ksa_compliance.standard_doctypes.tax_category import map_tax_category
 from .service import get_right_fieldname, dataclass_to_frappe_dict
-from .models import TaxCategory, TaxCategoryByItems, TaxTotal, TaxSubtotal, AllowanceCharge
+from .models import TaxCategory, TaxCategoryByItems, TaxTotal, TaxSubtotal, AllowanceCharge, ZatcaTaxCategory
 
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
 from ksa_compliance.invoice import get_zatca_discount_reason_for_allowance
 
+from ksa_compliance import tax_rows
 from ksa_compliance.translation import ft
 from ksa_compliance.throw import fthrow
 
 
-def create_tax_categories(doc: SalesInvoice | PaymentEntry, item_lines: list, is_tax_included: bool) -> dict:
+def create_tax_categories(
+    doc: SalesInvoice | PaymentEntry, item_lines: list, is_tax_included: bool, vat_accounts: list | None = None
+) -> dict:
     tax_category_map = frappe._dict()
     sales_taxes_and_charges_template = doc.get(get_right_fieldname('taxes_and_charges', doc.doctype))
     item_tax_templates = [row.item_tax_template for row in item_lines if row.item_tax_template]
@@ -38,11 +41,8 @@ def create_tax_categories(doc: SalesInvoice | PaymentEntry, item_lines: list, is
                     tax_category_id=tax_category_id,
                 )
             )
-        tax_category_percent = frappe.db.get_value(
-            'Sales Taxes and Charges', {'parent': sales_taxes_and_charges_template}, 'rate'
-        )
-
         tax_category_id = map_tax_category(tax_category_id=tax_category_id)
+        tax_category_percent = template_rate(sales_taxes_and_charges_template, tax_category_id)
         tax_category = TaxCategory(
             zatca_tax_category_id=tax_category_id, percent=tax_category_percent, tax_scheme_id='VAT'
         )
@@ -63,14 +63,10 @@ def create_tax_categories(doc: SalesInvoice | PaymentEntry, item_lines: list, is
                 'Sales Taxes and Charges Template', sales_taxes_and_charges_template, 'tax_category'
             )
             zatca_tax_category = map_tax_category(tax_category_id=tax_category_id)
-            tax_category_percent = frappe.db.get_value(
-                'Sales Taxes and Charges', {'parent': sales_taxes_and_charges_template}, 'rate'
-            )
+            tax_category_percent = template_rate(sales_taxes_and_charges_template, zatca_tax_category)
         else:
             zatca_tax_category = map_tax_category(item_tax_template_id=row.item_tax_template)
-            tax_category_percent = frappe.db.get_value(
-                'Item Tax Template Detail', {'parent': row.item_tax_template}, 'tax_rate'
-            )
+            tax_category_percent = item_template_rate(row.item_tax_template, vat_accounts)
         tax_category = TaxCategory(
             zatca_tax_category_id=zatca_tax_category, percent=tax_category_percent, tax_scheme_id='VAT'
         )
@@ -82,6 +78,48 @@ def create_tax_categories(doc: SalesInvoice | PaymentEntry, item_lines: list, is
         )
         tax_category_by_items_cls.items.append(row)
     return tax_category_map
+
+
+def of_the_goods(vat: list, charges: list) -> list:
+    """Of the VAT rows of a table those that its goods bear: not one that is taken on a charge alone, nor, beside a VAT
+    by rate, one that is typed as an amount."""
+    if not charges:
+        return vat
+    typed = [row for row in vat if row.charge_type == 'Actual']
+    on_one = [
+        row for row in vat if row.charge_type == 'On Previous Row Amount' and any(is_on(row, one) for one in charges)
+    ]
+    return [row for row in vat if row not in typed + on_one] or typed
+
+
+def is_on(row, charge) -> bool:
+    """Whether a VAT row is taken on a charge too: on a total that holds it, or on it alone."""
+    place, of = flt(row.row_id), flt(charge.idx)
+    if row.charge_type == 'On Previous Row Total':
+        return place >= of
+    return row.charge_type == 'On Previous Row Amount' and place == of
+
+
+def template_rate(template: str, category: ZatcaTaxCategory) -> float | None:
+    """The VAT rate of a taxes template: that of its goods' VAT row, not of a charge beside it."""
+    rows = frappe.get_all(
+        'Sales Taxes and Charges',
+        filters={'parenttype': 'Sales Taxes and Charges Template', 'parent': template},
+        fields=['idx', 'charge_type', 'row_id', 'description', 'account_head', 'rate', 'tax_amount'],
+        order_by='idx',
+    )
+    goods = of_the_goods(*tax_rows.split(rows))
+    if rows and not goods:  # it holds charges alone
+        return float(tax_rows.VAT_RATE) if category.tax_category_code == 'S' else 0.0
+    return goods[0].rate if goods else None
+
+
+def item_template_rate(template: str, vat_accounts: list | None) -> float | None:
+    """The VAT rate of an item's tax template: its rate for one of these accounts, where it has one for a charge too."""
+    detail, rate = {'parent': template}, None
+    if vat_accounts:
+        rate = frappe.db.get_value('Item Tax Template Detail', {**detail, 'tax_type': ['in', vat_accounts]}, 'tax_rate')
+    return frappe.db.get_value('Item Tax Template Detail', detail, 'tax_rate') if rate is None else rate
 
 
 def check_item_tax_template(doc: SalesInvoice, item_lines: list, sales_taxes_and_charges_template: str) -> None:
@@ -159,7 +197,7 @@ def _get_amounts(tax_category: TaxCategoryByItems) -> frappe._dict:
     amounts = frappe._dict()
     for row in tax_category.items:
         taxable_amount += row.net_amount
-        tax_amount += row.tax_amount
+        tax_amount += copysign(row.tax_amount, row.net_amount)  # below 0 beside a charge alone (`line_amounts`)
         total_discount += row.amount - row.net_amount
     amounts.taxable_amount = taxable_amount
     amounts.tax_amount = tax_amount
