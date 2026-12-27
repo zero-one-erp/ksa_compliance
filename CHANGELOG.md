@@ -8,6 +8,10 @@ to a section with the version name.
 
 ## Unreleased Changes
 
+## ZerOne 0.61.22 — 2026-12-27
+
+For ZerOne 0.5.17: 3 merged pull requests since v0.61.21 (#32, #36, #37). Migrate: Yes, records only: no field, no patch, no DocType. `bench migrate` brings the new text of four standard Print Formats (ZATCA Phase 1 and Phase 2, each with its POS Invoice twin).
+
 - fix(zatca): **a Phase 2 invoice declares a delivery or service charge as a charge, not as VAT** (D-20261224-904,
   numbered by Hesham, registration pending): its XML stated ERPNext's one total of taxes and charges as the VAT, so goods
   of 75.00 with a delivery of 10.00 and 12.75 of VAT said 22.75 over a breakdown of 11.25, which ZATCA refuses
